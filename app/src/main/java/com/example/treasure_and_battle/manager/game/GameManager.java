@@ -45,13 +45,13 @@ public class GameManager {
         saveManager.stopAutoSaveTimer();
         saveManager.stopPlayTimeTracking();
         if (currentCharacter != null) {
-            saveManager.autoSave(currentCharacter);
+            saveManager.autoSaveAsync(currentCharacter);
         }
     }
 
     public void triggerAutoSave() {
         if (currentCharacter != null) {
-            saveManager.autoSave(currentCharacter);
+            saveManager.autoSaveAsync(currentCharacter);
         }
     }
 

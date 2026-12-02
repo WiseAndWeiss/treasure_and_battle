@@ -10,8 +10,15 @@ import com.example.treasure_and_battle.ui.FloatMsgOverlay;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /** Coordinates player save slots, autosave and the active session clock. */
 public class SaveManager {
@@ -22,7 +29,9 @@ public class SaveManager {
 
     private static SaveManager instance;
     private final Context context;
+    private final SaveCodec codec = new SaveCodec();
     private final SaveSlotStore store;
+    private final ExecutorService saveIo = createSaveExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable autoSaveRunnable;
     private Runnable playTimeRunnable;
@@ -45,7 +54,7 @@ public class SaveManager {
     private SaveManager(Context context) {
         this.context = context.getApplicationContext();
         File saveRoot = new File(this.context.getFilesDir(), SAVE_DIR);
-        this.store = new SaveSlotStore(saveRoot.toPath());
+        this.store = new SaveSlotStore(saveRoot.toPath(), codec);
     }
 
     public static synchronized SaveManager getInstance(Context context) {
@@ -53,6 +62,17 @@ public class SaveManager {
             instance = new SaveManager(context);
         }
         return instance;
+    }
+
+    private static ExecutorService createSaveExecutor() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(), task -> {
+                    Thread thread = new Thread(task, "save-io");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
     }
 
     private static boolean isValidSlot(String slotId) {
@@ -64,6 +84,10 @@ public class SaveManager {
     }
 
     public List<SlotMeta> getAllSlotMetas() {
+        return CompletableFuture.supplyAsync(this::readAllSlotMetas, saveIo).join();
+    }
+
+    private List<SlotMeta> readAllSlotMetas() {
         List<SlotMeta> list = new ArrayList<>();
         list.add(loadSlotMeta(AUTO_SLOT));
         for (int i = 0; i < MANUAL_SLOT_COUNT; i++) {
@@ -73,9 +97,13 @@ public class SaveManager {
     }
 
     public SlotMeta getSlotMeta(int index) {
-        if (index == 0) return loadSlotMeta(AUTO_SLOT);
-        if (index >= 1 && index <= MANUAL_SLOT_COUNT) return loadSlotMeta("slot_" + (index - 1));
+        if (index == 0) return getSlotMeta(AUTO_SLOT);
+        if (index >= 1 && index <= MANUAL_SLOT_COUNT) return getSlotMeta("slot_" + (index - 1));
         return null;
+    }
+
+    private SlotMeta getSlotMeta(String slotId) {
+        return CompletableFuture.supplyAsync(() -> loadSlotMeta(slotId), saveIo).join();
     }
 
     private SlotMeta loadSlotMeta(String slotId) {
@@ -107,14 +135,36 @@ public class SaveManager {
         return meta;
     }
 
-    /** Writes a complete snapshot while retaining the last readable generation. */
-    public synchronized boolean saveGame(Character character, String slotId) {
-        if (character == null || !isValidSlot(slotId)) return false;
+    /** Writes a complete snapshot and waits for its turn in the save queue. */
+    public boolean saveGame(Character character, String slotId) {
+        return queueSave(character, slotId).join();
+    }
+
+    /**
+     * Captures the character on its owner thread, then writes the encoded snapshot in the
+     * background. Invokes completion on the main thread after the write succeeds or fails.
+     */
+    public void saveGameAsync(Character character, String slotId, Consumer<Boolean> completion) {
+        queueSave(character, slotId).thenAccept(success -> handler.post(() -> completion.accept(success)));
+    }
+
+    private synchronized CompletableFuture<Boolean> queueSave(Character character, String slotId) {
+        if (character == null || !isValidSlot(slotId)) return CompletableFuture.completedFuture(false);
         try {
             Character.SaveData data = character.toSaveData();
             data.timestamp = System.currentTimeMillis();
             data.playTimeSeconds = playTimeSeconds;
-            store.write(slotId, data);
+            byte[] snapshot = codec.encode(data);
+            return CompletableFuture.supplyAsync(() -> writeSnapshot(slotId, snapshot), saveIo);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Cannot capture save in " + slotId, e);
+            return CompletableFuture.completedFuture(false);
+        }
+    }
+
+    private boolean writeSnapshot(String slotId, byte[] snapshot) {
+        try {
+            store.write(slotId, snapshot);
             return true;
         } catch (RuntimeException | IOException e) {
             Log.w(TAG, "Cannot write save in " + slotId, e);
@@ -131,16 +181,24 @@ public class SaveManager {
     public synchronized Character loadGame(String slotId) {
         if (!isValidSlot(slotId)) return null;
         try {
-            Character.SaveData data = store.read(slotId);
+            Character.SaveData data = CompletableFuture.supplyAsync(() -> readSave(slotId), saveIo).join();
             if (data == null) return null;
             Character character = Character.fromSaveData(data.character, context);
             if (character != null) {
                 playTimeSeconds = Math.max(0, data.playTimeSeconds);
             }
             return character;
-        } catch (RuntimeException | IOException e) {
+        } catch (RuntimeException e) {
             Log.w(TAG, "Cannot load save in " + slotId, e);
             return null;
+        }
+    }
+
+    private Character.SaveData readSave(String slotId) {
+        try {
+            return store.read(slotId);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -161,7 +219,7 @@ public class SaveManager {
     }
 
     public boolean isSlotEmpty(String slotId) {
-        return !isValidSlot(slotId) || loadSlotMeta(slotId).isEmpty;
+        return !isValidSlot(slotId) || getSlotMeta(slotId).isEmpty;
     }
 
     public boolean autoSave(Character character) {
@@ -173,12 +231,22 @@ public class SaveManager {
         return ok;
     }
 
+    /** Queues an autosave without waiting for disk I/O. */
+    public void autoSaveAsync(Character character) {
+        if (character == null) return;
+        saveGameAsync(character, AUTO_SLOT, success -> {
+            if (success) {
+                FloatMsgOverlay.showFloatMsg(context, "自动存档成功");
+            }
+        });
+    }
+
     public void startAutoSaveTimer(Character character, long intervalMs) {
         stopAutoSaveTimer();
         autoSaveRunnable = new Runnable() {
             @Override
             public void run() {
-                autoSave(character);
+                autoSaveAsync(character);
                 handler.postDelayed(this, intervalMs);
             }
         };

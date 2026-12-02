@@ -37,6 +37,11 @@ public class GameManagerTest {
 
     @After
     public void tearDown() throws Exception {
+        SaveManager saves = SaveManager.getInstance(context);
+        saves.stopAutoSaveTimer();
+        saves.stopPlayTimeTracking();
+        saves.getSlotMeta(0);
+        ShadowLooper.idleMainLooper();
         cleanSavesDir();
         resetSingletons();
     }

@@ -125,12 +125,14 @@ public final class SaveSelectDialog {
                 Activity activity = resolveActivity(context);
                 if (activity != null) {
                     Character ch = PlayerCharacterHolder.getOrCreate(context);
-                    boolean ok = sm.saveGame(ch, meta.slotId);
-                    if (ok) {
-                        if (listener != null) listener.onSaveComplete();
-                    } else {
-                        FloatMsgOverlay.showFloatMsg(context, "存档失败");
-                    }
+                    sm.saveGameAsync(ch, meta.slotId, ok -> {
+                        if (activity.isFinishing() || activity.isDestroyed()) return;
+                        if (ok) {
+                            if (listener != null) listener.onSaveComplete();
+                        } else {
+                            FloatMsgOverlay.showFloatMsg(context, "存档失败");
+                        }
+                    });
                 }
             }
         });

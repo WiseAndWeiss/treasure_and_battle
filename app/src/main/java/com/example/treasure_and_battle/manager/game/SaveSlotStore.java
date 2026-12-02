@@ -22,10 +22,11 @@ final class SaveSlotStore {
     private static final String BACKUP_FILE = "save.json.bak";
 
     private final Path root;
-    private final SaveCodec codec = new SaveCodec();
+    private final SaveCodec codec;
 
-    SaveSlotStore(Path root) {
+    SaveSlotStore(Path root, SaveCodec codec) {
         this.root = root;
+        this.codec = codec;
     }
 
     synchronized Character.SaveData read(String slotId) throws IOException {
@@ -37,8 +38,7 @@ final class SaveSlotStore {
      * Leaves the current save intact on failure. An unreadable slot can be replaced only if
      * it has a readable backup. A save from an unsupported version always blocks replacement.
      */
-    synchronized void write(String slotId, Character.SaveData data) throws IOException {
-        byte[] bytes = codec.encode(data);
+    synchronized void write(String slotId, byte[] bytes) throws IOException {
         Path slot = root.resolve(slotId);
         Files.createDirectories(slot);
         Snapshot current = readLatest(slot);

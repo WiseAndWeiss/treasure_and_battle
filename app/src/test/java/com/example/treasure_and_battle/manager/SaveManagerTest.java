@@ -1,6 +1,7 @@
 package com.example.treasure_and_battle.manager;
 
 import android.content.Context;
+import android.os.Looper;
 
 import com.example.treasure_and_battle.affix.BaseAffix;
 import com.example.treasure_and_battle.affix.EquipAffixFactory;
@@ -25,6 +26,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
 
 import java.io.File;
 import java.io.InputStream;
@@ -35,6 +37,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
 
@@ -55,6 +61,10 @@ public class SaveManagerTest {
 
     @After
     public void tearDown() throws Exception {
+        saveManager.stopAutoSaveTimer();
+        saveManager.stopPlayTimeTracking();
+        saveManager.getSlotMeta(0);
+        ShadowLooper.idleMainLooper();
         cleanSavesDir();
         resetSaveManagerSingleton();
     }
@@ -545,6 +555,87 @@ public class SaveManagerTest {
         assertEquals(17, saveManager.getPlayTimeSeconds());
         assertNotNull(saveManager.loadFromSlot(2));
         assertEquals(0, saveManager.getPlayTimeSeconds());
+    }
+
+    @Test
+    public void asynchronousSaveCapturesNowAndCommitsBeforeLaterSynchronousSave() throws Exception {
+        Character player = createTestCharacter("异步快照", ProfessionType.WARRIOR, 1);
+        player.addGold(10);
+        MaterialItem material = new MaterialItem("metal", "metal", Rarity.COMMON, 5, 10, "test");
+        player.getBagItems().set(0, material);
+
+        CountDownLatch workerEntered = new CountDownLatch(1);
+        CountDownLatch allowWrites = new CountDownLatch(1);
+        Field executorField = SaveManager.class.getDeclaredField("saveIo");
+        executorField.setAccessible(true);
+        ExecutorService executor = (ExecutorService) executorField.get(saveManager);
+        executor.execute(() -> {
+            workerEntered.countDown();
+            try {
+                allowWrites.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        AtomicReference<Boolean> status = new AtomicReference<>();
+        AtomicReference<Looper> callbackLooper = new AtomicReference<>();
+        try {
+            assertTrue(workerEntered.await(5, TimeUnit.SECONDS));
+            saveManager.saveGameAsync(player, "auto", ok -> {
+                status.set(ok);
+                callbackLooper.set(Looper.myLooper());
+            });
+            assertFalse(Files.exists(slotPath("auto", "save.json")));
+            assertNull(status.get());
+
+            player.addGold(20);
+            material.setCount(7);
+        } finally {
+            allowWrites.countDown();
+        }
+
+        assertTrue(saveManager.saveGame(player, "auto"));
+        Character latest = saveManager.loadFromSlot(0);
+        assertEquals(30, latest.getGold());
+        assertEquals(7, latest.getBagItems().get(0).getCount());
+
+        ShadowLooper.idleMainLooper();
+        assertEquals(Boolean.TRUE, status.get());
+        assertSame(Looper.getMainLooper(), callbackLooper.get());
+
+        Files.delete(slotPath("auto", "save.json"));
+        Character previous = saveManager.loadFromSlot(0);
+        assertEquals(10, previous.getGold());
+        assertEquals(1, previous.getBagItems().get(0).getCount());
+    }
+
+    @Test
+    public void reportsQueuedWriteFailureOnMainThreadAfterLeavingPreviousFileIntact() throws Exception {
+        Path latest = slotPath("slot_0", "save.json");
+        Files.createDirectories(latest.getParent());
+        Files.writeString(latest, "{partial");
+        Character player = createTestCharacter("无法写入", ProfessionType.WARRIOR, 1);
+        AtomicReference<Boolean> status = new AtomicReference<>();
+
+        saveManager.saveGameAsync(player, "slot_0", status::set);
+        assertTrue(saveManager.getSlotMeta(1).isUnreadable);
+        ShadowLooper.idleMainLooper();
+
+        assertEquals(Boolean.FALSE, status.get());
+        assertEquals("{partial", Files.readString(latest));
+    }
+
+    @Test
+    public void timerUsesTheSameSaveQueue() {
+        Character player = createTestCharacter("自动存档", ProfessionType.WARRIOR, 1);
+        player.addGold(17);
+        saveManager.startAutoSaveTimer(player, 1000);
+
+        ShadowLooper.idleMainLooper(1000);
+        saveManager.stopAutoSaveTimer();
+
+        assertEquals(17, saveManager.loadFromSlot(0).getGold());
     }
 
     private static class AffixConfig {
