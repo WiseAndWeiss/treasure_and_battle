@@ -146,6 +146,7 @@ public class BattleActionExecutionTest {
 
         monster.setCurrentActionPoints(2);
         monster.setDead(false);
+        monster.setEscaped(false);
         RandomUtils.setSeed(0L);
         boolean ok2 = invokeExecuteBattleAction(failCtx, monsterEscape);
         assertTrue(ok2);

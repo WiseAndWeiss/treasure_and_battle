@@ -65,6 +65,16 @@ public class DamageManager {
      */
     public int dealDamage(DamageConfig config, BattleEntity attacker, BattleEntity target,
                            int baseDamage, BattleContext ctx) {
+        BattleContext.DamageFrame previous = ctx.beginDamage();
+        try {
+            return resolveDamage(config, attacker, target, baseDamage, ctx);
+        } finally {
+            ctx.endDamage(previous);
+        }
+    }
+
+    private int resolveDamage(DamageConfig config, BattleEntity attacker, BattleEntity target,
+                              int baseDamage, BattleContext ctx) {
         ctx.resetDamageData();
         ctx.currentActor = attacker;
         ctx.currentTarget = target;

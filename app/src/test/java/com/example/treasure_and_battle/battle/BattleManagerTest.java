@@ -53,6 +53,7 @@ public class BattleManagerTest {
         playerAttr.luck = 10;
         playerAttr.maxHp = 100;
         playerAttr.maxMp = 50;
+        playerAttr.maxActionPoints = 2;
         playerAttr.physicalAtk = 30;
         playerAttr.physicalDef = 10;
         playerAttr.magicalAtk = 20;
@@ -66,6 +67,7 @@ public class BattleManagerTest {
         testPlayer.markAttributeCacheDirty();
         testPlayer.setCurrentHp(playerAttr.maxHp);
         testPlayer.setCurrentMp(playerAttr.maxMp);
+        testPlayer.resetActionPoints();
 
         testMonster = MonsterManager.getInstance(context)
                 .createMonsterByTemplateId(1001, false);

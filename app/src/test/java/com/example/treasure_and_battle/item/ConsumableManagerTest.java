@@ -345,7 +345,7 @@ public class ConsumableManagerTest {
     }
 
     @Test
-    public void testMultipleEffectsFailOnSecond() {
+    public void testInvalidEffectRejectsEntireConsumable() {
         ConsumableItem.Effect e1 = new ConsumableItem.Effect(ConsumableItem.EffectType.HEAL_HP);
         e1.value = 10;
         e1.valueType = "FLAT";
@@ -357,7 +357,7 @@ public class ConsumableManagerTest {
         ConsumableItem item = new ConsumableItem("combo", "组合",
                 Rarity.COMMON, 10, 10, true, true, Arrays.asList(e1, e2), "");
         assertFalse(ConsumableManager.execute(player, null, item, context));
-        assertEquals(110, player.getCurrentHp());
+        assertEquals(100, player.getCurrentHp());
     }
 
     // ====================== helpers ======================

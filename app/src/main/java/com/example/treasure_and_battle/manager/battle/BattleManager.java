@@ -39,7 +39,7 @@ import java.util.List;
  */
 public class BattleManager {
     private static BattleManager instance;
-    private Context context;
+    private final Context context;
     private BattleContext currentBattleContext;
 
     public interface MonsterActListener {
@@ -93,8 +93,15 @@ public class BattleManager {
 
     // ====================== 【入口】1. 初始化战斗 ======================
     public BattleContext startBattle(Player player, List<Monster> monsters, SurpriseDirection surpriseAttacker) {
-        BattleContext ctx = createAndInitBattle(player, monsters, surpriseAttacker);
-        battleLoop(ctx);
+        BattleContext ctx = prepareBattle(player, monsters, surpriseAttacker);
+        while (!ctx.isBattleEnded) {
+            runMonsterTurnsUntilPlayerTurn(ctx);
+            if (!ctx.isBattleEnded) {
+                playerActionPhase(ctx);
+                endPlayerTurn(ctx);
+            }
+        }
+        settleBattleResult(ctx);
         return ctx;
     }
 
@@ -107,13 +114,12 @@ public class BattleManager {
     }
 
     /**
-     * 与 {@link #bootstrapBattleForUi} 相同，但 runMonsters=false 时跳过怪物预先行动，
-     * 用于战斗开始横幅场景：横幅结束后再由 UI 逐步驱动怪物行动。
+     * runMonsters 为 false 时仅初始化第一轮。后续可按步调用 advanceBattle。
      */
     public BattleContext bootstrapBattleForUi(Player player, List<Monster> monsters,
                                               SurpriseDirection surpriseAttacker, boolean runMonsters) {
-        BattleContext ctx = createAndInitBattle(player, monsters, surpriseAttacker);
-        if (!beginRoundForUi(ctx)) {
+        BattleContext ctx = prepareBattle(player, monsters, surpriseAttacker);
+        if (!beginBattle(ctx)) {
             return ctx;
         }
         if (runMonsters) {
@@ -122,7 +128,8 @@ public class BattleManager {
         return ctx;
     }
 
-    private BattleContext createAndInitBattle(Player player, List<Monster> monsters, SurpriseDirection surpriseAttacker) {
+    /** 建立独立战局。界面可以先绑定显示，再触发开战并推进第一轮。 */
+    public BattleContext prepareBattle(Player player, List<Monster> monsters, SurpriseDirection surpriseAttacker) {
         BattleContext ctx = new BattleContext(player, monsters, surpriseAttacker);
 
         player.setDead(false);
@@ -130,6 +137,7 @@ public class BattleManager {
         for (Monster m : ctx.monsters) {
             if (m == null) continue;
             m.setDead(false);
+            m.setEscaped(false);
             m.resetActionPoints();
         }
 
@@ -143,165 +151,123 @@ public class BattleManager {
     }
 
     public void dispatchOnBattleStart(BattleContext ctx) {
-        TriggerDispatcher.dispatch(ctx, TriggerType.ON_BATTLE_START, context);
+        if (!ctx.isBattleEnded && ctx.markStarted()) {
+            TriggerDispatcher.dispatch(ctx, TriggerType.ON_BATTLE_START, context);
+        }
     }
 
-    /** 新回合：递增回合数、日志、回合开始阶段（意图/速度条）。达到回合上限则结束战斗。 */
-    private boolean beginRoundForUi(BattleContext ctx) {
+    public boolean beginBattle(BattleContext ctx) {
+        if (ctx.isBattleEnded) return false;
+        if (ctx.currentRound > 0) return true;
+        dispatchOnBattleStart(ctx);
+        checkDeath(ctx);
+        return !ctx.isBattleEnded && beginRound(ctx);
+    }
+
+    private boolean beginRound(BattleContext ctx) {
         ctx.currentRound++;
+        ctx.isPlayerTurn = false;
         ctx.resetDamageData();
 
         if (ctx.currentRound >= 100) {
-            ctx.isBattleEnded = true;
-            ctx.battleResult = BattleContext.BattleResult.DEFEAT;
+            finishBattle(ctx, BattleContext.BattleResult.DEFEAT);
             ctx.addLog(LogType.SYSTEM, "【系统】达到回合数上限(100)，战斗强制判定为失败。");
             return false;
         }
 
         ctx.addLog(LogType.ROUND_INFO, "======== 第 %d 回合开始 ========", ctx.currentRound);
-
         onRoundStart(ctx);
+        checkDeath(ctx);
         return !ctx.isBattleEnded;
     }
 
-    /**
-     * 从当前 {@link BattleContext#actionOrderIndex} 起执行怪物行动，直到轮到玩家或战斗结束或需进入下一回合。
-     */
+    /** 同步和自动战斗复用逐步推进，直到下一次玩家输入或结算。 */
     public void runMonsterTurnsUntilPlayerTurn(BattleContext ctx) {
-        if (ctx == null) {
-            return;
+        while (advanceBattle(ctx) != null) {
+            // 一个怪物动作已提交，可继续推进。
         }
-        if (ctx.roundActionOrder == null) {
-            ctx.roundActionOrder = new ArrayList<>();
+    }
+
+    public void onPlayerTurnFullySpent(BattleContext ctx) {
+        if (ctx != null && ctx.player.getCurrentActionPoints() == 0 && endPlayerTurn(ctx)) {
+            runMonsterTurnsUntilPlayerTurn(ctx);
         }
+    }
+
+    /** 玩家可以保留剩余行动点并结束当前回合。 */
+    public boolean endPlayerTurn(BattleContext ctx) {
+        if (ctx == null || ctx.isBattleEnded || !ctx.isPlayerTurn) return false;
+        ctx.isPlayerTurn = false;
+        ctx.actionOrderIndex++;
+        return true;
+    }
+
+    /** 提交下一次怪物行动，再将行动者交给界面播放。 */
+    @Nullable
+    public Monster advanceBattle(BattleContext ctx) {
+        Monster monster = stepOneMonsterAction(ctx);
+        if (monster != null) executePendingMonsterAction(ctx);
+        return monster;
+    }
+
+    /**
+     * 兼容先查询动作的调用方。准备好的动作重读时保持不变，
+     * 下一次真正推进前必须通过 executePendingMonsterAction 提交。
+     */
+    @Nullable
+    public Monster stepOneMonsterAction(BattleContext ctx) {
+        if (ctx == null || !beginBattle(ctx)) return null;
+        if (ctx.pendingMonsterAction != null) {
+            return (Monster) ctx.pendingMonsterAction.getActor();
+        }
+
         while (!ctx.isBattleEnded) {
             if (ctx.actionOrderIndex >= ctx.roundActionOrder.size()) {
                 onRoundEnd(ctx);
-                if (ctx.isBattleEnded) {
-                    return;
-                }
-                if (!beginRoundForUi(ctx)) {
-                    return;
-                }
+                if (ctx.isBattleEnded || !beginRound(ctx)) return null;
                 continue;
             }
 
             BattleEntity actor = ctx.roundActionOrder.get(ctx.actionOrderIndex);
-            if (actor.isDead()) {
+            if (actor == null || actor.isDead() || (actor instanceof Monster && ((Monster) actor).isEscaped())) {
                 ctx.actionOrderIndex++;
                 continue;
             }
 
-            ctx.currentActor = actor;
-            ctx.currentTarget = ctx.getPrimaryMonsterTarget();
-            if (ctx.currentTarget == null) {
-                ctx.currentTarget = ctx.player;
+            if (actor == ctx.player) {
+                if (!ctx.isPlayerTurn) {
+                    ctx.isPlayerTurn = true;
+                    ctx.currentActor = actor;
+                    ctx.currentTarget = ctx.getPrimaryMonsterTarget();
+                    ctx.currentActionPoints = actor.getCurrentActionPoints();
+                    ctx.addLog(LogType.ROUND_INFO, "轮到 [%s] 行动", actor.getName());
+                    ctx.addLog(LogType.ROUND_INFO, "玩家回合，行动点: %d", ctx.currentActionPoints);
+                }
+                return null;
             }
 
-            ctx.addLog(LogType.ROUND_INFO, "轮到 [%s] 行动", actor.getName());
-
-            if (actor instanceof Player) {
-                ctx.currentActionPoints = ctx.player.getCurrentActionPoints();
-                ctx.addLog(LogType.ROUND_INFO, "玩家回合，行动点: %d", ctx.currentActionPoints);
-                return;
+            if (!(actor instanceof Monster)) {
+                ctx.actionOrderIndex++;
+                continue;
             }
 
-            Monster actingMonster = (Monster) actor;
-            if (monsterActListener != null) {
-                monsterActListener.onMonsterWillAct(actingMonster);
-            }
-            prepareMonsterAction(ctx, actingMonster);
-            while (ctx.pendingMonsterAction != null) {
-                executePendingMonsterAction(ctx);
-                if (ctx.isBattleEnded) break;
-                prepareMonsterAction(ctx, actingMonster);
-            }
-            ctx.actionOrderIndex++;
-            checkDeath(ctx);
-        }
-    }
-
-    /** 玩家本回合行动点已用尽时调用：越过玩家序号并继续执行速度条上后续单位。 */
-    public void onPlayerTurnFullySpent(BattleContext ctx) {
-        if (ctx == null || ctx.isBattleEnded) {
-            return;
-        }
-        if (ctx.player != null && ctx.player.getCurrentActionPoints() > 0) {
-            return;
-        }
-        ctx.actionOrderIndex++;
-        runMonsterTurnsUntilPlayerTurn(ctx);
-    }
-
-    /**
-     * UI 驱动模式：执行速度条上当前怪物的行动，返回执行结果。
-     * @return 当前在行动的怪物，或 null 表示轮到玩家 / 战斗结束。
-     */
-    @Nullable
-    public Monster stepOneMonsterAction(BattleContext ctx) {
-        if (ctx == null || ctx.isBattleEnded) return null;
-
-        if (ctx.roundActionOrder == null) {
-            ctx.roundActionOrder = new ArrayList<>();
-        }
-
-        if (ctx.actionOrderIndex >= ctx.roundActionOrder.size()) {
-            onRoundEnd(ctx);
-            if (ctx.isBattleEnded) return null;
-            if (!beginRoundForUi(ctx)) return null;
-        }
-
-        BattleEntity actor = ctx.roundActionOrder.get(ctx.actionOrderIndex);
-        if (actor.isDead()) {
-            ctx.actionOrderIndex++;
-            return stepOneMonsterAction(ctx);
-        }
-
-        ctx.currentActor = actor;
-        ctx.currentTarget = ctx.getPrimaryMonsterTarget();
-        if (ctx.currentTarget == null) {
-            ctx.currentTarget = ctx.player;
-        }
-
-        ctx.addLog(LogType.ROUND_INFO, "轮到 [%s] 行动", actor.getName());
-
-        if (actor instanceof Player) {
-            ctx.currentActionPoints = ctx.player.getCurrentActionPoints();
-            ctx.addLog(LogType.ROUND_INFO, "玩家回合，行动点: %d", ctx.currentActionPoints);
-            return null;
-        }
-
-        Monster actingMonster = (Monster) actor;
-        if (monsterActListener != null) {
-            monsterActListener.onMonsterWillAct(actingMonster);
-        }
-        boolean hasMore = prepareMonsterAction(ctx, actingMonster);
-        if (!hasMore) {
-            ctx.actionOrderIndex++;
-            ctx.monsterIntentStepIndex.remove(actingMonster.getBattleKey());
-        }
-        return actingMonster;
-    }
-
-    // ====================== 2. 战斗主循环（全自动，含玩家自动普攻） ======================
-    private void battleLoop(BattleContext ctx) {
-        while (!ctx.isBattleEnded) {
-            if (!beginRoundForUi(ctx)) {
-                break;
+            Monster monster = (Monster) actor;
+            String battleKey = monster.getBattleKey();
+            if (!ctx.monsterIntentStepIndex.containsKey(battleKey)) {
+                ctx.addLog(LogType.ROUND_INFO, "轮到 [%s] 行动", actor.getName());
             }
 
-            executeRoundActionPhase(ctx);
-            if (ctx.isBattleEnded) {
-                break;
+            boolean hasMore = prepareMonsterAction(ctx, monster);
+            if (!hasMore) {
+                ctx.actionOrderIndex++;
+                ctx.monsterIntentStepIndex.remove(battleKey);
             }
-
-            onRoundEnd(ctx);
-            if (ctx.isBattleEnded) {
-                break;
+            if (ctx.pendingMonsterAction != null) {
+                if (monsterActListener != null) monsterActListener.onMonsterWillAct(monster);
+                return monster;
             }
         }
-
-        settleBattleResult(ctx);
+        return null;
     }
 
     // ====================== 3. 回合开始阶段 ======================
@@ -392,34 +358,6 @@ public class BattleManager {
         return ordered;
     }
 
-    // ====================== 6. 统一轮流行动阶段 ======================
-    private void executeRoundActionPhase(BattleContext ctx) {
-        for (; ctx.actionOrderIndex < ctx.roundActionOrder.size(); ctx.actionOrderIndex++) {
-            if (ctx.isBattleEnded) break;
-
-            BattleEntity actor = ctx.roundActionOrder.get(ctx.actionOrderIndex);
-            if (actor.isDead()) continue;
-
-            ctx.currentActor = actor;
-            ctx.currentTarget = ctx.getPrimaryMonsterTarget();
-            if (ctx.currentTarget == null) ctx.currentTarget = ctx.player;
-
-            ctx.addLog(LogType.ROUND_INFO, "轮到 [%s] 行动", actor.getName());
-
-            if (actor instanceof Player) {
-                playerActionPhase(ctx);
-            } else if (actor instanceof Monster) {
-                Monster m = (Monster) actor;
-                prepareMonsterAction(ctx, m);
-                while (ctx.pendingMonsterAction != null) {
-                    executePendingMonsterAction(ctx);
-                    if (ctx.isBattleEnded) break;
-                    prepareMonsterAction(ctx, m);
-                }
-            }
-        }
-    }
-
     // ====================== 技能系统支持 ======================
 
     /**
@@ -430,8 +368,9 @@ public class BattleManager {
      * @param targets 目标列表
      * @param context 战斗上下文
      */
-    public void executeSkill(BattleEntity caster, com.example.treasure_and_battle.skill.active.ActiveSkill skill,
+    public boolean executeSkill(BattleEntity caster, com.example.treasure_and_battle.skill.active.ActiveSkill skill,
                             List<BattleEntity> targets, BattleContext context) {
+        BattleContext previousContext = currentBattleContext;
         this.currentBattleContext = context;
         try {
             skill.applyCastCost(caster);
@@ -439,12 +378,14 @@ public class BattleManager {
             skill.onCast(caster, targets, this);
             context.addLog(LogType.ACTION, "[%s] 释放了 [%s]",
                     caster.getName(), skill.getSkillName());
+            return true;
         } catch (Exception e) {
             context.addLog(LogType.SYSTEM, "[%s] 释放技能 [%s] 失败: %s",
                     caster.getName(), skill.getSkillName(), e.getMessage());
             e.printStackTrace();
+            return false;
         } finally {
-            this.currentBattleContext = null;
+            this.currentBattleContext = previousContext;
         }
     }
 
@@ -493,7 +434,9 @@ public class BattleManager {
     private boolean prepareMonsterAction(BattleContext ctx, Monster m) {
         List<RevealedIntent> revealed = ctx.monsterRevealedIntents.get(m.getBattleKey());
         if (revealed == null || revealed.isEmpty()) {
-            ctx.pendingMonsterAction = BattleAction.normalAttack(m, ctx.player);
+            if (m.getCurrentActionPoints() > 0) {
+                ctx.pendingMonsterAction = BattleAction.normalAttack(m, ctx.player);
+            }
             return false;
         }
 
@@ -519,11 +462,13 @@ public class BattleManager {
     }
 
     public void executePendingMonsterAction(BattleContext ctx) {
-        if (ctx.pendingMonsterAction != null) {
-            submitBattleAction(ctx, ctx.pendingMonsterAction);
-            ctx.pendingMonsterAction = null;
-            checkDeath(ctx);
-        }
+        BattleAction action = ctx.pendingMonsterAction;
+        ctx.pendingMonsterAction = null;
+        if (action == null || ctx.isBattleEnded || action.getActor().isDead()) return;
+
+        ctx.resetDamageData();
+        submitBattleAction(ctx, action);
+        checkDeath(ctx);
     }
 
     // ====================== 8. 玩家行动阶段 ======================
@@ -593,8 +538,7 @@ public class BattleManager {
         AttributeSet playerAttr = ctx.player.getFinalAttributes();
         Monster fastestMonster = pickFastestAliveMonster(ctx);
         if (fastestMonster == null) {
-            ctx.isBattleEnded = true;
-            ctx.battleResult = BattleContext.BattleResult.VICTORY;
+            finishBattle(ctx, BattleContext.BattleResult.VICTORY);
             return true;
         }
         AttributeSet monsterAttr = fastestMonster.getFinalAttributes();
@@ -605,14 +549,16 @@ public class BattleManager {
                 playerAttr.speed, monsterAttr.speed, escapeChance * 100);
 
         if (RandomUtils.checkProbability((float) escapeChance)) {
-            ctx.isBattleEnded = true;
-            ctx.battleResult = BattleContext.BattleResult.ESCAPED;
+            finishBattle(ctx, BattleContext.BattleResult.ESCAPED);
             ctx.addLog(LogType.ACTION, "逃跑成功。");
             return true;
         } else {
             ctx.addLog(LogType.ACTION, "逃跑失败，遭到怪物追击。");
             if (doChaseOnFail) {
-                executeNormalAttack(ctx, fastestMonster, ctx.player);
+                for (Monster chaser : getAliveMonstersBySpeed(ctx)) {
+                    if (ctx.isBattleEnded) break;
+                    if (!chaser.isDead()) executeNormalAttack(ctx, chaser, ctx.player);
+                }
             }
             return false;
         }
@@ -632,6 +578,7 @@ public class BattleManager {
     }
 
     public void executeNormalAttack(BattleContext ctx, BattleEntity attacker, BattleEntity target, int baseDamage) {
+        setActionActors(ctx, attacker, target);
         String actorName = attacker.getName();
         String targetName = target.getName();
         ctx.addLog(LogType.ACTION, "[%s] 发动普通攻击。", actorName);
@@ -676,19 +623,11 @@ public class BattleManager {
 
     // ====================== 14. 执行战斗动作 ======================
     public boolean submitBattleAction(BattleContext ctx, BattleAction action) {
-        if (action == null || action.getActor() == null) return false;
+        if (ctx == null || ctx.isBattleEnded || action == null || action.getActor() == null) return false;
 
         BattleEntity actor = action.getActor();
         BattleEntity target = action.getTarget();
-
-        ctx.currentActor = actor;
-        ctx.currentTarget = target;
-
-        if (action.getType() == BattleAction.ActionType.ESCAPE && actor == ctx.player) {
-            executePlayerEscape(ctx);
-            return true;
-        }
-
+        if (actor.isDead()) return false;
         if (actor.getCurrentActionPoints() < action.getApCost()) {
             ctx.addLog(LogType.SYSTEM, "[%s] 行动点不足，无法执行 [%s]。", actor.getName(), action.getDisplayName());
             return false;
@@ -698,89 +637,121 @@ public class BattleManager {
             return false;
         }
 
-        if (action.getType() != BattleAction.ActionType.SKILL) {
-            actor.consumeActionPoints(action.getApCost());
-            actor.setCurrentMp(Math.max(0, actor.getCurrentMp() - action.getMpCost()));
-        }
-
-        AttributeSet attackerAttr = actor.getFinalAttributes();
-
         switch (action.getType()) {
-            case ATTACK: {
-                int baseDamage = (int) Math.round(attackerAttr.physicalAtk * action.getPowerMultiplier());
+            case ATTACK:
+                if (target == null || target.isDead()) return false;
+                actor.consumeActionPoints(action.getApCost());
+                actor.setCurrentMp(actor.getCurrentMp() - action.getMpCost());
+                int baseDamage = (int) Math.round(actor.getFinalAttributes().physicalAtk * action.getPowerMultiplier());
                 executeNormalAttack(ctx, actor, target, baseDamage);
                 return true;
-            }
             case ESCAPE:
-                if (actor instanceof Monster) executeMonsterEscape(ctx);
+                if (actor == ctx.player) {
+                    executePlayerEscape(ctx);
+                    return true;
+                }
+                if (!(actor instanceof Monster)) return false;
+                setActionActors(ctx, actor, target);
+                actor.consumeActionPoints(action.getApCost());
+                actor.setCurrentMp(actor.getCurrentMp() - action.getMpCost());
+                executeMonsterEscape(ctx);
                 return true;
             case SKILL:
-                if (actor instanceof Monster) {
-                    Monster m = (Monster) actor;
-                    ActiveSkill skill = m.getMonsterSkill(action.getActionRefId());
-                    if (skill != null && skill.isCooldownReady()) {
-                        SkillRangeType rangeType = skill.getSkillRangeType();
-                        if (rangeType == null) {
-                            ctx.addLog(LogType.ACTION, "[%s] 技能 [%s] 范围类型未配置",
-                                    actor.getName(), skill.getSkillName());
-                        } else {
-                            List<BattleEntity> targets =
-                                    SkillTargetResolver.resolve(rangeType, actor, ctx);
-                            executeSkill(actor, skill, targets, ctx);
-                        }
-                    } else {
-                        ctx.addLog(LogType.ACTION, "[%s] 尝试释放技能 [%s]（技能未就绪或不存在）",
-                                actor.getName(), action.getDisplayName());
+                if (!(actor instanceof Monster)) return false;
+                ActiveSkill skill = ((Monster) actor).getMonsterSkill(action.getActionRefId());
+                return castSkill(ctx, actor, skill, target);
+            case ITEM:
+                if (actor != ctx.player || ctx.player.owner == null) return false;
+                List<Item> bag = ctx.player.owner.getBagItems();
+                for (ConsumableItem item : InventoryManager.getBattleUsableConsumables(bag)) {
+                    if (item.getId().equals(action.getActionRefId())) {
+                        return executeUseItem(ctx, item, target, action.getApCost(), action.getMpCost());
                     }
                 }
-                return true;
-            case ITEM:
-                executeUseItem(ctx, actor, action);
-                return true;
+                return false;
             default:
                 return false;
         }
     }
 
-    private void executeUseItem(BattleContext ctx, BattleEntity actor, BattleAction action) {
-        if (!(actor instanceof Player)) {
-            ctx.addLog(LogType.SYSTEM, "[%s] 无法使用道具（非玩家）", actor.getName());
-            return;
-        }
-        Player player = (Player) actor;
-        String consumableId = action.getActionRefId();
-        if (consumableId == null || consumableId.isEmpty()) {
-            ctx.addLog(LogType.SYSTEM, "[%s] 使用道具失败：未指定道具ID", actor.getName());
-            return;
-        }
-
-        ConsumableItem item = findConsumableInInventory(ctx, consumableId);
-        if (item == null) {
-            ctx.addLog(LogType.SYSTEM, "[%s] 使用道具失败：[%s] 不存在或已用尽",
-                    actor.getName(), action.getDisplayName());
-            return;
-        }
-
-        boolean ok = ConsumableManager.execute(player, ctx, item, context);
-        if (!ok) {
-            ctx.addLog(LogType.SYSTEM, "[%s] 使用 [%s] 失败", actor.getName(), item.getName());
-            return;
-        }
-
-        InventoryManager.consumeOne(ctx.player.owner.getBagItems(), consumableId);
-        ctx.addLog(LogType.ACTION, "[%s] 使用了 [%s]", actor.getName(), item.getName());
+    public boolean submitPlayerAttack(BattleContext ctx, Monster target) {
+        return ctx.isPlayerTurn && isValidEnemy(ctx, target)
+                && submitBattleAction(ctx, BattleAction.normalAttack(ctx.player, target));
     }
 
-    private ConsumableItem findConsumableInInventory(BattleContext ctx, String consumableId) {
-        List<Item> bag = ctx != null && ctx.player != null && ctx.player.owner != null
-                ? ctx.player.owner.getBagItems() : null;
-        if (bag == null) return null;
-        for (ConsumableItem c : InventoryManager.getBattleUsableConsumables(bag)) {
-            if (c.getId().equals(consumableId)) {
-                return c;
-            }
+    public boolean submitPlayerSkill(BattleContext ctx, ActiveSkill skill, @Nullable Monster target) {
+        return ctx.isPlayerTurn && !ctx.isBattleEnded && (target == null || isValidEnemy(ctx, target))
+                && castSkill(ctx, ctx.player, skill, target);
+    }
+
+    private boolean castSkill(BattleContext ctx, BattleEntity actor, @Nullable ActiveSkill skill,
+                              @Nullable BattleEntity target) {
+        if (skill == null || !skill.canCast(actor) || skill.getSkillRangeType() == null) return false;
+        setActionActors(ctx, actor, target);
+        List<BattleEntity> targets = SkillTargetResolver.resolve(skill.getSkillRangeType(), actor, ctx);
+        if (targets.isEmpty() && skill.getSkillRangeType() != SkillRangeType.NONE) return false;
+
+        boolean cast = executeSkill(actor, skill, targets, ctx);
+        checkDeath(ctx);
+        return cast;
+    }
+
+    public boolean submitPlayerItem(BattleContext ctx, ConsumableItem item, @Nullable Monster target) {
+        return ctx.isPlayerTurn && !ctx.isBattleEnded && executeUseItem(ctx, item, target, 1, 0);
+    }
+
+    private boolean executeUseItem(BattleContext ctx, ConsumableItem item, @Nullable BattleEntity target,
+                                   int apCost, int mpCost) {
+        Player player = ctx.player;
+        if (player.owner == null || player.getCurrentActionPoints() < apCost
+                || player.getCurrentMp() < mpCost || !item.isUsableInBattle() || item.getCount() <= 0) return false;
+        List<Item> bag = player.owner.getBagItems();
+        if (!bag.contains(item)) return false;
+        if (ConsumableManager.needsMonsterTarget(item) && !isValidEnemy(ctx, target)) return false;
+
+        setActionActors(ctx, player, target);
+        if (item.getEffects() == null || item.getEffects().isEmpty()) {
+            applyLegacyConsumable(player, item);
+        } else if (!ConsumableManager.execute(player, ctx, item, context)) {
+            return false;
         }
-        return null;
+
+        // 确认效果成功后提交消耗，避免失败或取消动画时丢失道具。
+        player.consumeActionPoints(apCost);
+        player.setCurrentMp(Math.max(0, player.getCurrentMp() - mpCost));
+        if (item.getCount() == 1) {
+            InventoryManager.removeItem(bag, item);
+        } else {
+            item.setCount(item.getCount() - 1);
+        }
+        ctx.addLog(LogType.ACTION, "[%s] 使用了 [%s]", player.getName(), item.getName());
+        checkDeath(ctx);
+        return true;
+    }
+
+    /** 早期存档的道具可能只有名称，保留原界面的恢复规则。 */
+    private static void applyLegacyConsumable(Player player, ConsumableItem item) {
+        String name = item.getName() == null ? "" : item.getName();
+        int maxHp = Math.max(1, player.getFinalAttributes().maxHp);
+        int maxMp = Math.max(1, player.getFinalAttributes().maxMp);
+        if (name.contains("治疗") || name.contains("生命") || name.contains("血")) {
+            player.healHp(Math.max(1, maxHp / 4));
+        } else if (name.contains("法") || name.contains("魔") || name.contains("蓝")) {
+            player.healMp(Math.max(1, maxMp / 4));
+        } else {
+            player.healHp(Math.max(1, (int) (maxHp * 0.15f)));
+        }
+    }
+
+    private static boolean isValidEnemy(BattleContext ctx, @Nullable BattleEntity target) {
+        return target instanceof Monster && !target.isDead()
+                && !((Monster) target).isEscaped() && ctx.monsters.contains(target);
+    }
+
+    private static void setActionActors(BattleContext ctx, BattleEntity actor, @Nullable BattleEntity target) {
+        ctx.resetDamageData();
+        ctx.currentActor = actor;
+        ctx.currentTarget = target;
     }
 
     // ====================== 15. 怪物逃跑 ======================
@@ -806,8 +777,7 @@ public class BattleManager {
                 monsterActListener.onMonsterEscaped(actingMonster);
             }
             if (ctx.getAliveMonsters().isEmpty()) {
-                ctx.isBattleEnded = true;
-                ctx.battleResult = BattleContext.BattleResult.MONSTER_ESCAPED;
+                finishBattle(ctx, BattleContext.BattleResult.MONSTER_ESCAPED);
             }
             return true;
         }
@@ -815,25 +785,30 @@ public class BattleManager {
         if (monsterActListener != null) {
             monsterActListener.onMonsterEscapeFailed(actingMonster);
         }
+        executeNormalAttack(ctx, ctx.player, actingMonster);
         return false;
     }
 
     // ====================== 16. 死亡检查 ======================
+    public void finishBattle(BattleContext ctx, BattleContext.BattleResult result) {
+        ctx.finish(result);
+    }
+
     public void checkDeath(BattleContext ctx) {
+        if (ctx.isBattleEnded) return;
         boolean playerPartyAllDead = ctx.getAlivePlayerParty().isEmpty();
         if (playerPartyAllDead) {
-            ctx.isBattleEnded = true;
-            ctx.battleResult = BattleContext.BattleResult.DEFEAT;
+            finishBattle(ctx, BattleContext.BattleResult.DEFEAT);
             ctx.addLog(LogType.DEATH, "玩家方全灭。");
         } else if (ctx.getAliveMonsters().isEmpty()) {
-            ctx.isBattleEnded = true;
-            ctx.battleResult = BattleContext.BattleResult.VICTORY;
+            finishBattle(ctx, BattleContext.BattleResult.VICTORY);
             ctx.addLog(LogType.DEATH, "全部怪物已失去战斗能力，战斗胜利。");
         }
     }
 
     // ====================== 17. 战斗结算 ======================
-    public void settleBattleResult(BattleContext ctx) {
+    public boolean settleBattleResult(BattleContext ctx) {
+        if (!ctx.markSettled()) return false;
         ctx.addLog(LogType.ROUND_INFO, "======== 战斗结算 ========");
 
         TriggerDispatcher.dispatch(ctx, TriggerType.ON_BATTLE_END, context);
@@ -869,9 +844,8 @@ public class BattleManager {
             ctx.addLog(LogType.RESULT, "战斗结束：玩家成功逃跑。\n");
         } else if (ctx.battleResult == BattleContext.BattleResult.MONSTER_ESCAPED) {
             ctx.addLog(LogType.RESULT, "战斗结束：怪物逃跑。\n");
-        } else {
-            ctx.addLog(LogType.SYSTEM, "战斗结算时未识别战斗结果，跳过奖励与惩罚。\n");
         }
+        return true;
     }
 
     // ====================== 18. 工具方法 ======================

@@ -23,28 +23,59 @@ import com.example.treasure_and_battle.model.common.ValueType;
 import com.example.treasure_and_battle.utils.AttributeUtils;
 
 import java.util.List;
+import java.util.Objects;
 
 public class ConsumableManager {
 
     // ===================== 战斗内使用 =====================
 
+    public static boolean needsMonsterTarget(ConsumableItem item) {
+        if (item.getEffects() == null) return false;
+        for (Effect effect : item.getEffects()) {
+            if (effect != null && effect.type == ConsumableItem.EffectType.DAMAGE
+                    && effect.target != Target.ALL_ENEMIES) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 在施加任何效果前验证整个道具，避免后续效果无效时留下部分状态变更。
+     * 单体伤害在一次使用内始终指向已选目标。
+     */
     public static boolean execute(Player player, BattleContext ctx, ConsumableItem item, Context context) {
         if (player == null || item == null || item.getEffects() == null || item.getEffects().isEmpty()) return false;
-
+        Monster target = ctx == null ? null : ctx.getPrimaryMonsterTarget();
         for (Effect effect : item.getEffects()) {
-            boolean ok = dispatchInBattle(player, ctx, item, effect, context);
-            if (!ok) return false;
+            if (!isValidBattleEffect(effect, ctx, target)) return false;
+        }
+        for (Effect effect : item.getEffects()) {
+            dispatchInBattle(player, ctx, item, effect, target, context);
         }
         return true;
     }
 
+    private static boolean isValidBattleEffect(Effect effect, BattleContext ctx, Monster target) {
+        if (effect == null || effect.type == null) return false;
+        switch (effect.type) {
+            case DAMAGE:
+                return ctx != null && (effect.target == Target.ALL_ENEMIES || target != null)
+                        && (effect.debuffs == null || effect.debuffs.stream().allMatch(Objects::nonNull));
+            case BUFF:
+                return ctx != null && effect.buffs != null && effect.buffs.stream().allMatch(Objects::nonNull);
+            case CLEANSE:
+            case ESCAPE:
+                return ctx != null;
+            default:
+                return true;
+        }
+    }
+
     private static boolean dispatchInBattle(Player player, BattleContext ctx,
-                                             ConsumableItem item, Effect e, Context context) {
-        if (e == null || e.type == null) return false;
+                                             ConsumableItem item, Effect e, Monster target, Context context) {
         switch (e.type) {
             case HEAL_HP: return heal(player, ctx, item, e, context, true);
             case HEAL_MP: return heal(player, ctx, item, e, context, false);
-            case DAMAGE:  return damage(player, ctx, e);
+            case DAMAGE:  return damage(player, ctx, e, target);
             case BUFF:    return buff(player, ctx, e);
             case CLEANSE: return cleanse(player, ctx);
             case ESCAPE:  return escape(ctx);
@@ -158,7 +189,7 @@ public class ConsumableManager {
 
     // ===================== 局内 DAMAGE =====================
 
-    private static boolean damage(Player player, BattleContext ctx, Effect e) {
+    private static boolean damage(Player player, BattleContext ctx, Effect e, Monster target) {
         if (ctx == null) return false;
         AttributeSet attr = player.getFinalAttributes();
         int baseAtk = Math.max(attr.physicalAtk, attr.magicalAtk);
@@ -172,8 +203,7 @@ public class ConsumableManager {
                 applyDebuffs(ctx, m, dmg, e.debuffs);
             }
         } else {
-            Monster target = ctx.getPrimaryMonsterTarget();
-            if (target == null) return false;
+            if (target.isDead()) return true;
             DamageManager.getInstance(player.getContext()).dealDamage(DamageConfig.itemDamage(), null, target, dmg, ctx);
             ctx.addLog(LogType.DAMAGE, "对[%s]造成 %d 伤害", target.getName(), dmg);
             applyDebuffs(ctx, target, dmg, e.debuffs);
@@ -226,8 +256,7 @@ public class ConsumableManager {
 
     private static boolean escape(BattleContext ctx) {
         if (ctx == null) return false;
-        ctx.isBattleEnded = true;
-        ctx.battleResult = BattleContext.BattleResult.ESCAPED;
+        ctx.finish(BattleContext.BattleResult.ESCAPED);
         ctx.addLog(LogType.ACTION, "使用道具逃跑成功！");
         return true;
     }

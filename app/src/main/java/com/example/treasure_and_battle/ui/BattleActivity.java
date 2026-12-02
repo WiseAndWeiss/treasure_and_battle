@@ -28,6 +28,8 @@ import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.lifecycle.ViewModel;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -38,10 +40,8 @@ import com.example.treasure_and_battle.utils.LruBitmapCache;
 import com.example.treasure_and_battle.utils.TachieManager;
 import com.example.treasure_and_battle.battle.BattleContext;
 import com.example.treasure_and_battle.battle.action.ActionIntent;
-import com.example.treasure_and_battle.battle.action.BattleAction;
 import com.example.treasure_and_battle.battle.BattleContext.RevealedIntent;
 import com.example.treasure_and_battle.battle.log.BattleLogEntry;
-import com.example.treasure_and_battle.battle.SkillTargetResolver;
 import com.example.treasure_and_battle.buff.BaseBuff;
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.manager.event.EventManager;
@@ -78,9 +78,7 @@ import java.util.List;
 import java.util.Random;
 
 /**
- * 战斗界面：新开局通过 {@link BattleManager#bootstrapBattleForUi} 进入与 {@link BattleManager#startBattle}
- * 相同的回合结构（意图揭示、速度行动条、怪物按意图池释放技能/普攻）；玩家在轮到己方时由 UI 操作，
- * 耗光行动点后由 {@link BattleManager#onPlayerTurnFullySpent} 继续后续单位与下一回合。
+ * 战斗界面提交玩家命令并展示已执行的动作结果。
  */
 public class BattleActivity extends AppCompatActivity {
 
@@ -222,8 +220,13 @@ public class BattleActivity extends AppCompatActivity {
     // 动画系统
     private BattleAnimationManager animationManager;
 
-    /** 本次进入是否为继续暂存战斗（用于恢复时补跑速度条上未完成的怪物回合）。 */
-    private boolean openedWithResume;
+    private boolean showingBattleResult;
+
+    /** 旋转屏幕仅重建视图，战局和待领取掉落由同一实例持有。 */
+    public static final class BattleSessionViewModel extends ViewModel {
+        private BattleContext session;
+    }
+
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -265,14 +268,7 @@ public class BattleActivity extends AppCompatActivity {
             public void onMonsterEscapeFailed(Monster monster) {
                 if (isFinishing() || isDestroyed()) return;
                 mainHandler.post(() -> {
-                    showFloatMonsterText(monster, "逃跑失败");
-                    playerInputLocked = true;
-                    refreshBattleUi();
-                    animatePlayerChase(monster, () -> {
-                        playerInputLocked = false;
-                        battleManager.executeNormalAttack(battleContext, player, monster);
-                        refreshBattleUi();
-                    });
+                    showFloatMonsterText(monster, "逃跑失败，遭到追击！");
                 });
             }
         });
@@ -310,7 +306,15 @@ public class BattleActivity extends AppCompatActivity {
                 onBackPressed();
             }
         });
-        initBattleSession();
+        BattleSessionViewModel session = new ViewModelProvider(this).get(BattleSessionViewModel.class);
+        boolean isNewBattle = session.session == null;
+        if (isNewBattle) {
+            initBattleSession();
+            session.session = battleContext;
+        } else {
+            battleContext = session.session;
+            player = battleContext.player;
+        }
 
         tvPlayerName = findViewById(R.id.tv_battle_player_name);
         tvPlayerHpVal = findViewById(R.id.tv_battle_player_hp_val);
@@ -404,28 +408,19 @@ public class BattleActivity extends AppCompatActivity {
         refreshTargetMarkers();
         setHint("");
 
-        if (battleContext != null && !battleContext.isBattleEnded) {
+        battleManager.beginBattle(battleContext);
+        if (battleContext.isBattleEnded) {
+            settleAndSaveBattle();
+            scheduleFinishBattleAfterViewReady();
+        } else if (isNewBattle) {
             playerInputLocked = true;
             refreshBattleUi();
             showBattleStartBanner(() -> {
-                if (isFinishing() || isDestroyed() || battleContext == null || battleContext.isBattleEnded) {
-                    playerInputLocked = false;
-                    return;
-                }
-                battleManager.dispatchOnBattleStart(battleContext);
-                showRoundBanner(1, () -> {
-                    if (isFinishing() || isDestroyed() || battleContext == null || battleContext.isBattleEnded) {
-                        playerInputLocked = false;
-                        return;
-                    }
-                    playerInputLocked = false;
-                    beginSteppedBattleExecution();
-                });
+                if (isFinishing() || isDestroyed() || battleContext.isBattleEnded) return;
+                showRoundBanner(1, this::runMonsterTurnsStepped);
             });
-        }
-
-        if (battleContext != null && battleContext.isBattleEnded) {
-            scheduleFinishBattleAfterViewReady();
+        } else {
+            runMonsterTurnsStepped();
         }
     }
 
@@ -624,21 +619,13 @@ public class BattleActivity extends AppCompatActivity {
         neg.setOnClickListener(v -> dlg.dismiss());
         pos.setOnClickListener(v -> {
             dlg.dismiss();
-            if (battleContext != null && !battleContext.isBattleEnded) {
-                battleContext.isBattleEnded = true;
-                battleContext.battleResult = BattleContext.BattleResult.DEFEAT;
-            }
+            battleManager.finishBattle(battleContext, BattleContext.BattleResult.DEFEAT);
             finishBattleAndExit();
         });
         dlg.show();
         if (dlg.getWindow() != null) {
             dlg.getWindow().setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));
         }
-    }
-
-    @Override
-    public void onResume() {
-        super.onResume();
     }
 
     /**
@@ -700,8 +687,7 @@ public class BattleActivity extends AppCompatActivity {
             }
         }
 
-        battleContext = battleManager.bootstrapBattleForUi(player, monsters,
-                surprise, false);
+        battleContext = battleManager.prepareBattle(player, monsters, surprise);
         clearMonsterSlotBindCache();
     }
 
@@ -744,83 +730,21 @@ public class BattleActivity extends AppCompatActivity {
     }
 
     private List<ConsumableItem> collectUsableBattleConsumables() {
-        return InventoryManager.getBattleUsableConsumables(PlayerCharacterHolder.getOrCreate(this).getBagItems());
+        return player.owner == null ? Collections.emptyList()
+                : InventoryManager.getBattleUsableConsumables(player.owner.getBagItems());
     }
 
-    private void consumeOneFromBag(ConsumableItem item, @Nullable List<ConsumableItem> dialogList) {
-        List<Item> bag = PlayerCharacterHolder.getOrCreate(this).getBagItems();
-        int slot = bag.indexOf(item);
-        if (InventoryManager.removeQuantity(bag, slot, item, 1)
-                && dialogList != null && bag.get(slot) == null) {
-            dialogList.remove(item);
+    private void usePlayerItem(@NonNull ConsumableItem item, @Nullable Monster target) {
+        if (!ensureBattleActive()) return;
+        clearPending();
+        setHint("");
+        if (!battleManager.submitPlayerItem(battleContext, item, target)) {
+            showFloatMsg("无法使用该道具");
+            return;
         }
-    }
 
-    private void applyFallbackBattleConsumable(ConsumableItem item) {
-        String n = item.getName() != null ? item.getName() : "";
-        int maxHp = Math.max(1, player.getFinalAttributes().maxHp);
-        int maxMp = Math.max(1, player.getFinalAttributes().maxMp);
-        if (n.contains("治疗") || n.contains("生命") || n.contains("血")) {
-            player.healHp(Math.max(1, maxHp / 4));
-        } else if (n.contains("法") || n.contains("魔") || n.contains("蓝") || n.contains("法力")) {
-            player.healMp(Math.max(1, maxMp / 4));
-        } else {
-            player.healHp(Math.max(1, (int) (maxHp * 0.15f)));
-        }
-    }
-
-    /**
-     * 战斗中使用道具时，仅当存在「对单体敌人」的伤害类效果时才需要点选怪物；
-     * 治疗/增益/净化/逃跑、全体伤害、无配置效果（走名称兜底治疗）等均直接作用于己方或全体，无需选怪。
-     */
-    private static boolean battleConsumableNeedsMonsterTarget(@NonNull ConsumableItem item) {
-        List<ConsumableItem.Effect> effects = item.getEffects();
-        if (effects == null || effects.isEmpty()) {
-            return false;
-        }
-        for (ConsumableItem.Effect e : effects) {
-            if (e.type == ConsumableItem.EffectType.DAMAGE) {
-                if (e.target == ConsumableItem.Target.ALL_ENEMIES) {
-                    continue;
-                }
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 使用道具前需已按需设置 {@link BattleContext#currentTarget}（单体敌伤需要，否则可为 null）。
-     */
-    private boolean applyBattleConsumableUseCore(@NonNull ConsumableItem consumable) {
-        if (!player.consumeActionPoints(1)) {
-            showFloatMsg("行动点不足");
-            return false;
-        }
-        boolean hasEffects = consumable.getEffects() != null
-                && !consumable.getEffects().isEmpty();
-        consumeOneFromBag(consumable, null);
-        mainHandler.postDelayed(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            clearPending();
-            setHint("");
-            afterPlayerActionUi(() -> {
-                boolean ok;
-                if (hasEffects) {
-                    ok = ConsumableManager.execute(player, battleContext, consumable, this);
-                } else {
-                    applyFallbackBattleConsumable(consumable);
-                    ok = true;
-                }
-                if (!ok) {
-                    showFloatMsg("无法使用该道具");
-                    return;
-                }
-                battleManager.checkDeath(battleContext);
-            });
-        }, 350);
-        showFloatMsg("已使用：" + consumable.getName());
-        return true;
+        showFloatMsg("已使用：" + item.getName());
+        playPlayerAction();
     }
 
     private void bindPlayerPanel() {
@@ -1298,30 +1222,15 @@ public class BattleActivity extends AppCompatActivity {
         return sb.length() > 0 ? sb.toString() : "无消耗";
     }
 
-    private void castPlayerSkill(@NonNull ActiveSkill skill) {
-        if (!ensureBattleActive() || battleManager == null || battleContext == null) {
+    private void castPlayerSkill(@NonNull ActiveSkill skill, @Nullable Monster target) {
+        if (!ensureBattleActive()) return;
+        clearPending();
+        setHint("");
+        if (!battleManager.submitPlayerSkill(battleContext, skill, target)) {
+            showFloatMsg("无法释放技能（目标、冷却或资源不足）");
             return;
         }
-        if (!skill.canCast(player)) {
-            showFloatMsg("无法释放（冷却/行动点/魔法/生命不足）");
-            return;
-        }
-        List<BattleEntity> targets;
-        try {
-            targets = SkillTargetResolver.resolve(skill.getSkillRangeType(), player, battleContext);
-        } catch (Exception e) {
-            showFloatMsg("技能释放失败: " + e.getMessage());
-            return;
-        }
-        if (targets.isEmpty() && skill.getSkillRangeType() != SkillRangeType.NONE) {
-            showFloatMsg("没有可选目标");
-            return;
-        }
-
-        afterPlayerActionUi(() -> {
-            battleManager.executeSkill(player, skill, targets, battleContext);
-            battleManager.checkDeath(battleContext);
-        });
+        playPlayerAction();
     }
 
     private void onItemCommand() {
@@ -1349,16 +1258,13 @@ public class BattleActivity extends AppCompatActivity {
                 itemUseDialog = null;
             }
             clearPending();
-            if (battleConsumableNeedsMonsterTarget(item)) {
+            if (ConsumableManager.needsMonsterTarget(item)) {
                 pendingMode = PendingMode.PICK_SINGLE_ITEM;
                 pendingConsumableItem = item;
                 setCommandHighlight(CommandHighlight.ITEM);
                 setHint("点击目标使用道具：" + item.getName());
             } else {
-                battleContext.currentTarget = null;
-                if (!applyBattleConsumableUseCore(item)) {
-                    setHint("");
-                }
+                usePlayerItem(item, null);
             }
         });
         rv.setAdapter(adapterHolder[0]);
@@ -1385,45 +1291,30 @@ public class BattleActivity extends AppCompatActivity {
     }
 
     private void onEscape() {
-        if (!ensureBattleActive() || battleManager == null) {
-            return;
-        }
-        boolean escaped = battleManager.executePlayerEscape(battleContext, false);
-        battleManager.checkDeath(battleContext);
-        refreshBuffLinesFromPlayer();
-        bindPlayerPanel();
-        bindAllMonsterSlots();
+        if (!ensureBattleActive() || player.getCurrentActionPoints() <= 0) return;
 
-        if (battleContext.isBattleEnded) {
-            battleManager.settleBattleResult(battleContext);
-            if (player.owner != null) {
-                player.owner.syncFromPlayer(player);
-            }
-            GameManager.getInstance(this).triggerAutoSave();
+        boolean escaped = battleManager.executePlayerEscape(battleContext);
+        if (escaped) {
+            settleAndSaveBattle();
             showFloatMsg("逃跑成功");
             playerInputLocked = true;
             refreshBattleUi();
             animateEscapeSuccess(this::finish);
             return;
         }
+
         showFloatMsg("逃跑失败，遭到追击！");
         if (ivBattleTachie != null) {
             ivBattleTachie.animate().rotationBy(360f).setDuration(500).start();
         }
         showPlayerEscapeFailText();
-        playerInputLocked = true;
-        refreshBattleUi();
-        List<Monster> chasers = battleManager.getAliveMonstersBySpeed(battleContext);
-        animateChaseByMonsters(0, chasers, () -> {
-            playerInputLocked = false;
-            battleManager.checkDeath(battleContext);
+        if (battleContext.isBattleEnded) {
+            finishBattleAndExit();
+        } else if (player.getCurrentActionPoints() == 0) {
+            onEndTurnClicked();
+        } else {
             refreshBattleUi();
-            if (battleContext.isBattleEnded) {
-                finishBattleAndExit();
-            } else {
-                tryAdvanceIfPlayerOutOfAp();
-            }
-        });
+        }
     }
 
     private void onConfirmClick() {
@@ -1461,20 +1352,13 @@ public class BattleActivity extends AppCompatActivity {
             setHint("");
             return;
         }
-        hideConfirmCancelButtons();
-        mainHandler.postDelayed(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            clearPending();
-            setHint("");
-            afterPlayerActionUi(() -> {
-                boolean ok = battleManager.submitBattleAction(battleContext, BattleAction.normalAttack(player, m));
-                if (!ok) {
-                    showFloatMsg("无法普攻（资源不足）");
-                    return;
-                }
-                battleManager.checkDeath(battleContext);
-            });
-        }, 350);
+        clearPending();
+        setHint("");
+        if (!battleManager.submitPlayerAttack(battleContext, m)) {
+            showFloatMsg("无法普攻（目标无效或资源不足）");
+            return;
+        }
+        playPlayerAction();
     }
 
     private void executeConfirmedSkill() {
@@ -1486,25 +1370,13 @@ public class BattleActivity extends AppCompatActivity {
             setHint("");
             return;
         }
-        battleContext.currentTarget = m;
-        hideConfirmCancelButtons();
-        castPlayerSkill(pendingActiveSkill);
-        mainHandler.postDelayed(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            clearPending();
-            setHint("");
-        }, 350);
+        castPlayerSkill(pendingActiveSkill, m);
     }
 
     private void executeConfirmedAoESkill() {
-        if (pendingActiveSkill == null) return;
-        hideConfirmCancelButtons();
-        castPlayerSkill(pendingActiveSkill);
-        mainHandler.postDelayed(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            clearPending();
-            setHint("");
-        }, 350);
+        if (pendingActiveSkill != null) {
+            castPlayerSkill(pendingActiveSkill, null);
+        }
     }
 
     private void executeConfirmedItem() {
@@ -1516,14 +1388,7 @@ public class BattleActivity extends AppCompatActivity {
             setHint("");
             return;
         }
-        battleContext.currentTarget = m;
-        boolean ok = applyBattleConsumableUseCore(pendingConsumableItem);
-        if (!ok) {
-            clearPending();
-            setHint("");
-            return;
-        }
-        hideConfirmCancelButtons();
+        usePlayerItem(pendingConsumableItem, m);
     }
 
     private void onMonsterSlotClick(int index) {
@@ -1550,7 +1415,6 @@ public class BattleActivity extends AppCompatActivity {
                 return;
             }
             selectedTargetIndex = index;
-            battleContext.currentTarget = m;
             refreshTargetMarkers();
             showConfirmCancelButtons();
             setHint("已选中【" + m.getName() + "】，请点击确定或取消");
@@ -1566,26 +1430,18 @@ public class BattleActivity extends AppCompatActivity {
             showFloatMsg("战斗已结束");
             return false;
         }
-        if (playerInputLocked) {
-            return false;
-        }
-        return true;
+        return !playerInputLocked && battleContext.isPlayerTurn;
     }
 
-    private void afterPlayerActionUi(@Nullable Runnable applyDamage) {
+    private void playPlayerAction() {
+        settleAndSaveBattle();
         playerInputLocked = true;
-        refreshBattleUi();
-        animatePlayerAttack(() -> {
-            if (applyDamage != null) {
-                applyDamage.run();
-            }
-            feedbackMonsterDodgeAfterPlayerHit();
-        }, () -> {
+        updateActionButtons();
+        animatePlayerAttack(this::feedbackMonsterDodgeAfterPlayerHit, () -> {
+            if (isFinishing() || isDestroyed()) return;
             playerInputLocked = false;
             refreshBattleUi();
-            if (battleContext.isBattleEnded) {
-                finishBattleAndExit();
-            }
+            if (battleContext.isBattleEnded) finishBattleAndExit();
         });
     }
 
@@ -1744,40 +1600,6 @@ public class BattleActivity extends AppCompatActivity {
                 .start();
     }
 
-    private void animatePlayerChase(Monster target, Runnable onDone) {
-        int slotIdx = findMonsterSlotIndex(target);
-        animatePlayerAttack(() -> {}, () -> {
-            showFloatMonsterText(target, "追击！");
-            if (onDone != null) onDone.run();
-        });
-    }
-
-    private void animateChaseByMonsters(int index, List<Monster> chasers, Runnable onAllDone) {
-        if (chasers == null || index >= chasers.size()) {
-            if (onAllDone != null) onAllDone.run();
-            return;
-        }
-        Monster m = chasers.get(index);
-        int slotIdx = findMonsterSlotIndex(m);
-        animateMonsterAttack(m, slotIdx,
-            () -> {
-                battleManager.executeNormalAttack(battleContext, m, player);
-                feedbackPlayerDodgeAfterMonsterHit();
-                showFloatMonsterText(m, "追击！");
-                battleManager.checkDeath(battleContext);
-            },
-            () -> {
-                refreshBattleUi();
-                if (battleContext.isBattleEnded) {
-                    if (onAllDone != null) onAllDone.run();
-                    return;
-                }
-                mainHandler.postDelayed(() ->
-                    animateChaseByMonsters(index + 1, chasers, onAllDone), 150);
-            }
-        );
-    }
-
     private void refreshBattleUi() {
         refreshBuffLinesFromPlayer();
         bindPlayerPanel();
@@ -1795,7 +1617,8 @@ public class BattleActivity extends AppCompatActivity {
         if (btnAttack == null || btnSkill == null || btnItem == null || btnEscape == null || player == null) return;
 
         boolean hasAp = player.getCurrentActionPoints() > 0;
-        boolean locked = playerInputLocked || (battleContext != null && battleContext.isBattleEnded);
+        boolean locked = playerInputLocked || battleContext == null || !battleContext.isPlayerTurn
+                || battleContext.isBattleEnded;
 
         if (locked) {
             btnAttack.setAlpha(0.38f);
@@ -1843,128 +1666,64 @@ public class BattleActivity extends AppCompatActivity {
     private void updateEndTurnButton() {
         if (btnEndTurn == null) return;
         boolean canAct = battleContext != null
-                && !battleContext.isBattleEnded
+                && battleContext.isPlayerTurn && !battleContext.isBattleEnded
                 && !playerInputLocked;
         btnEndTurn.setEnabled(canAct && !endTurnCooldown);
     }
 
     private void onEndTurnClicked() {
-        if (endTurnCooldown || battleContext == null || battleContext.isBattleEnded) return;
-        if (playerInputLocked) return;
+        if (endTurnCooldown || !ensureBattleActive() || !battleManager.endPlayerTurn(battleContext)) return;
         clearPending();
         setHint("");
         endTurnCooldown = true;
-        btnEndTurn.setEnabled(false);
-        playerInputLocked = true;
-        refreshBattleUi();
-        battleContext.actionOrderIndex++;
         runMonsterTurnsStepped();
     }
 
-    private void beginSteppedBattleExecution() {
-        if (battleContext == null || battleContext.isBattleEnded) {
-            refreshBattleUi();
-            if (battleContext != null && battleContext.isBattleEnded) finishBattleAndExit();
-            return;
-        }
-        playerInputLocked = true;
-        refreshBattleUi();
-        runMonsterTurnsSteppedInternal(false);
-    }
-
+    /** 每个怪物动作在本帧完成结算。动画回调只控制何时呈现下一步。 */
     private void runMonsterTurnsStepped() {
-        runMonsterTurnsSteppedInternal(true);
-    }
-
-    private void runMonsterTurnsSteppedInternal(boolean isEndTurn) {
-        if (battleContext == null) {
-            if (isEndTurn) endTurnCooldown = false;
-            return;
-        }
-        if (battleContext.isBattleEnded) {
-            if (isEndTurn) endTurnCooldown = false;
-            refreshBattleUi();
-            finishBattleAndExit();
-            return;
-        }
+        if (isFinishing() || isDestroyed()) return;
 
         playerInputLocked = true;
-
+        updateActionButtons();
         int roundBefore = battleContext.currentRound;
-        battleContext.resetDamageData();
-        Monster m = battleManager.stepOneMonsterAction(battleContext);
-        int roundAfter = battleContext.currentRound;
-        final boolean playerDead = battleContext.isBattleEnded;
-
-        if (roundAfter != roundBefore && !battleContext.isBattleEnded) {
-            if (isEndTurn) endTurnCooldown = false;
-            if (m != null) {
-                refreshBattleUi();
-                showRoundBanner(roundAfter, () -> {
-                    if (isFinishing() || isDestroyed() || battleContext == null || battleContext.isBattleEnded) {
-                        playerInputLocked = false;
-                        if (battleContext != null && battleContext.isBattleEnded) finishBattleAndExit();
-                        return;
-                    }
-                    int slotIdx = findMonsterSlotIndex(m);
-                    animateMonsterAttack(m, slotIdx,
-                        () -> {
-                            battleManager.executePendingMonsterAction(battleContext);
-                            feedbackPlayerDodgeAfterMonsterHit();
-                        },
-                        () -> {
-                            refreshBattleUi();
-                            if (battleContext.isBattleEnded) {
-                                playerInputLocked = false;
-                                finishBattleAndExit();
-                                return;
-                            }
-                            mainHandler.postDelayed(this::runMonsterTurnsStepped, 1000);
-                        });
-                });
-            } else {
-                refreshBattleUi();
-                showRoundBanner(roundAfter, () -> {
-                    if (isFinishing() || isDestroyed() || battleContext == null || battleContext.isBattleEnded) {
-                        playerInputLocked = false;
-                        if (battleContext != null && battleContext.isBattleEnded) finishBattleAndExit();
-                        return;
-                    }
-                    playerInputLocked = false;
+        Monster monster = battleManager.advanceBattle(battleContext);
+        settleAndSaveBattle();
+        if (monster != null) {
+            Runnable playMonsterAction = () -> {
+                if (isFinishing() || isDestroyed()) return;
+                int slotIndex = findMonsterSlotIndex(monster);
+                animateMonsterAttack(monster, slotIndex, this::feedbackPlayerDodgeAfterMonsterHit, () -> {
+                    if (isFinishing() || isDestroyed()) return;
                     refreshBattleUi();
+                    if (battleContext.isBattleEnded) {
+                        finishBattleAndExit();
+                    } else {
+                        mainHandler.postDelayed(this::runMonsterTurnsStepped, 1000);
+                    }
                 });
+            };
+            if (battleContext.currentRound != roundBefore) {
+                showRoundBanner(battleContext.currentRound, playMonsterAction);
+            } else {
+                playMonsterAction.run();
             }
             return;
         }
 
-        if (m == null) {
-            if (isEndTurn) endTurnCooldown = false;
+        Runnable renderTurn = () -> {
+            if (isFinishing() || isDestroyed()) return;
+            endTurnCooldown = false;
             playerInputLocked = false;
             refreshBattleUi();
             if (battleContext.isBattleEnded) finishBattleAndExit();
-            return;
+        };
+        if (!battleContext.isBattleEnded && battleContext.currentRound != roundBefore) {
+            showRoundBanner(battleContext.currentRound, renderTurn);
+        } else {
+            renderTurn.run();
         }
-        int slotIdx = findMonsterSlotIndex(m);
-        animateMonsterAttack(m, slotIdx,
-            () -> {
-                battleManager.executePendingMonsterAction(battleContext);
-                feedbackPlayerDodgeAfterMonsterHit();
-            },
-            () -> {
-                refreshBattleUi();
-                if (playerDead) {
-                    mainHandler.postDelayed(() -> finishBattleAndExit(), 400);
-                    return;
-                }
-                if (battleContext.isBattleEnded) {
-                    mainHandler.postDelayed(() -> finishBattleAndExit(), 400);
-                    return;
-                }
-                mainHandler.postDelayed(this::runMonsterTurnsStepped, 1000);
-            });
     }
 
-    /** 怪物闪避：先上跳再落回（与玩家立绘攻击动画同向，表示躲开） */
     private void animateMonsterDodge(int slotIdx, @Nullable Runnable onDone) {
         View sprite = monsterSpriteAnimTarget(slotIdx);
         if (sprite == null) {
@@ -2203,6 +1962,17 @@ public class BattleActivity extends AppCompatActivity {
         });
     }
 
+    private void clearTriggerListeners() {
+        com.example.treasure_and_battle.manager.affix.AffixManager.getInstance(getApplicationContext())
+                .setOnAffixTriggerListener(null);
+        com.example.treasure_and_battle.manager.battle.BuffManager buffManager =
+                com.example.treasure_and_battle.manager.battle.BuffManager.getInstance(getApplicationContext());
+        buffManager.setOnBuffTriggerListener(null);
+        buffManager.setOnBuffApplyListener(null);
+        com.example.treasure_and_battle.manager.skill.PassiveSkillManager.getInstance()
+                .setOnPassiveSkillTriggerListener(null);
+    }
+
     private int triggerTextSequenceY = 0;
 
     private void showTriggerTextForEntity(BattleEntity entity, String name, boolean isAffix) {
@@ -2398,7 +2168,15 @@ public class BattleActivity extends AppCompatActivity {
         statsDialog = null;
         if (battleManager != null) {
             battleManager.setMonsterActListener(null);
+            battleManager.setShieldAbsorbListener(null);
         }
+        if (battleContext != null) {
+            player.setResourceChangeListener(null);
+            for (Monster monster : battleContext.monsters) {
+                if (monster != null) monster.setResourceChangeListener(null);
+            }
+        }
+        clearTriggerListeners();
         dismissLootPanel();
 
         // 销毁动画管理器
@@ -2413,7 +2191,6 @@ public class BattleActivity extends AppCompatActivity {
         }
         lootDialog = null;
         lootContentRoot = null;
-        lootItems.clear();
         lootGestureDetector = null;
     }
 
@@ -2422,31 +2199,21 @@ public class BattleActivity extends AppCompatActivity {
         FloatMsgOverlay.showFloatMsg(this, text);
     }
 
-    private void tryAdvanceIfPlayerOutOfAp() {
-        if (battleContext == null || battleContext.isBattleEnded || player == null) {
-            return;
+    private void settleAndSaveBattle() {
+        if (!battleManager.settleBattleResult(battleContext)) return;
+        if (player.owner != null) {
+            player.owner.syncFromPlayer(player);
         }
-        if (player.getCurrentActionPoints() > 0) {
-            return;
-        }
-        battleManager.onPlayerTurnFullySpent(battleContext);
-        refreshBattleUi();
-        if (battleContext.isBattleEnded) {
-            finishBattleAndExit();
-        }
+        GameManager.getInstance(this).triggerAutoSave();
     }
 
     private void finishBattleAndExit() {
-        if (battleContext == null || battleManager == null || isFinishing() || isDestroyed()) {
-            return;
-        }
-        battleManager.settleBattleResult(battleContext);
+        if (battleContext == null || !battleContext.isBattleEnded || showingBattleResult
+                || isFinishing() || isDestroyed()) return;
 
+        showingBattleResult = true;
+        settleAndSaveBattle();
         if (battleContext.battleResult == BattleContext.BattleResult.DEFEAT) {
-            if (player != null && player.owner != null) {
-                player.owner.syncFromPlayer(player);
-            }
-                        GameManager.getInstance(this).triggerAutoSave();
             showFloatMsg(summarizeResult());
             int goldLost = -battleContext.rewardGold;
             View defeatRoot = LayoutInflater.from(this).inflate(R.layout.dialog_treasure_alert, null, false);
@@ -2473,32 +2240,20 @@ public class BattleActivity extends AppCompatActivity {
             return;
         }
 
-        List<Item> lootCopy = new ArrayList<>();
-        if (battleContext.battleResult == BattleContext.BattleResult.VICTORY && battleContext.pendingLoot != null) {
-            lootCopy.addAll(battleContext.pendingLoot);
-            battleContext.pendingLoot.clear();
-        }
-        if (player != null && player.owner != null) {
-            player.owner.syncFromPlayer(player);
-        }
-                GameManager.getInstance(this).triggerAutoSave();
-
-        int finalGold = battleContext.rewardGold;
-        int finalExp = battleContext.rewardExp;
-        String msg = summarizeResult();
-        if (lootCopy.isEmpty()) {
-            showFloatMsg(msg);
+        List<Item> drops = battleContext.pendingLoot;
+        String message = summarizeResult();
+        if (drops.isEmpty()) {
+            showFloatMsg(message);
             finish();
             return;
         }
-        showLootPanel(lootCopy, msg, finalGold, finalExp);
+        showLootPanel(drops, message, battleContext.rewardGold, battleContext.rewardExp);
     }
 
     private void showLootPanel(List<Item> loot, String summaryMsg, int rewardGold, int rewardExp) {
         if (isFinishing() || isDestroyed()) return;
 
-        lootItems.clear();
-        lootItems.addAll(loot);
+        lootItems = loot;
         lootCurrentPage = 0;
         lootMaxPage = (lootItems.size() + LOOT_PAGE_SIZE - 1) / LOOT_PAGE_SIZE;
 
@@ -2740,6 +2495,7 @@ public class BattleActivity extends AppCompatActivity {
         List<Item> bag = ch.getBagItems();
         if (InventoryManager.addItem(bag, item)) {
             lootItems.remove(globalIndex);
+            GameManager.getInstance(this).triggerAutoSave();
             lootMaxPage = (lootItems.size() + LOOT_PAGE_SIZE - 1) / LOOT_PAGE_SIZE;
             if (lootCurrentPage >= lootMaxPage && lootMaxPage > 0) {
                 lootCurrentPage = lootMaxPage - 1;
@@ -2772,8 +2528,8 @@ public class BattleActivity extends AppCompatActivity {
             }
         }
 
-
         if (claimed > 0) {
+            GameManager.getInstance(this).triggerAutoSave();
             lootMaxPage = (lootItems.size() + LOOT_PAGE_SIZE - 1) / LOOT_PAGE_SIZE;
             if (lootCurrentPage >= lootMaxPage && lootMaxPage > 0) {
                 lootCurrentPage = lootMaxPage - 1;
@@ -2832,24 +2588,6 @@ public class BattleActivity extends AppCompatActivity {
         if (btnLeave == null) return;
         int remaining = lootItems.size();
         btnLeave.setText(remaining > 0 ? "离开（剩余" + remaining + "件）" : "离开");
-    }
-
-    private int addSelectedItemsToBag(List<Item> items) {
-        if (items == null || items.isEmpty()) {
-            return 0;
-        }
-        Character ch = PlayerCharacterHolder.getOrCreate(this);
-        List<Item> bag = ch.getBagItems();
-        int placed = 0;
-        for (Item it : items) {
-            if (it == null) {
-                continue;
-            }
-            if (InventoryManager.addItem(bag, it)) {
-                placed++;
-            }
-        }
-        return placed;
     }
 
     private void showMonsterInspectDialog(@NonNull Monster m) {

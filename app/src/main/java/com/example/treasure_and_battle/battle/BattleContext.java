@@ -69,11 +69,35 @@ public class BattleContext {
     /** @deprecated 请使用 surpriseAttacker */
     @Deprecated
     public boolean isSurpriseAttack;
-    /** @deprecated 请使用 roundActionOrder 判断当前行动方 */
-    @Deprecated
+    /** 当前正在等待玩家输入，由战斗推进器维护。 */
     public boolean isPlayerTurn;
     public boolean isBattleEnded;
     public BattleResult battleResult;
+    private boolean started;
+    private boolean settled;
+
+    /** 首个终局结果保持有效，后续追击或死亡检查不会改写它。 */
+    public void finish(BattleResult result) {
+        if (isBattleEnded) return;
+        isBattleEnded = true;
+        isPlayerTurn = false;
+        pendingMonsterAction = null;
+        battleResult = result;
+    }
+
+    /** 开战事件只发生一次，即使界面被重建。 */
+    public boolean markStarted() {
+        if (started) return false;
+        started = true;
+        return true;
+    }
+
+    /** 结算只领取一次，进行中或无有效结果的战局保持未结算。 */
+    public boolean markSettled() {
+        if (settled || !isBattleEnded || battleResult == null) return false;
+        settled = true;
+        return true;
+    }
 
     // ====================== 伤害计算临时数据 ======================
     public int rawDamage;
@@ -90,7 +114,7 @@ public class BattleContext {
     public Map<String, List<RevealedIntent>> monsterRevealedIntents;
     /** entityId → 当前正在执行的意图索引（-1=未开始） */
     public transient Map<String, Integer> monsterIntentStepIndex = new java.util.HashMap<>();
-    /** 延迟执行的怪物动作（UI驱动模式下，先播动画后执行） */
+    /** 已选定的怪物动作。正常推进会在返回界面前提交该动作。 */
     public transient com.example.treasure_and_battle.battle.action.BattleAction pendingMonsterAction;
 
     // ====================== 待领取的掉落物 ======================
@@ -140,7 +164,7 @@ public class BattleContext {
         this.isSurpriseAttack = (surpriseAttacker != SurpriseDirection.NONE);
         this.currentRound = 0;
         this.isBattleEnded = false;
-        this.isPlayerTurn = true;
+        this.isPlayerTurn = false;
         this.roundActionOrder = new ArrayList<>();
         this.actionOrderIndex = 0;
         this.monsterRevealedIntents = new LinkedHashMap<>();
@@ -182,11 +206,65 @@ public class BattleContext {
     }
 
     public Monster getPrimaryMonsterTarget() {
-        if (currentTarget instanceof Monster && !currentTarget.isDead()) {
+        if (currentTarget instanceof Monster && !currentTarget.isDead() && !((Monster) currentTarget).isEscaped()) {
             return (Monster) currentTarget;
         }
         List<Monster> alive = getAliveMonsters();
         return alive.isEmpty() ? null : alive.get(0);
+    }
+
+    private int damageDepth;
+
+    /**
+     * 触发器可在当前伤害结束前造成反伤或追击。嵌套伤害使用同一战局，
+     * 但不能覆盖外层命中的临时数据。普通命中无需分配快照。
+     */
+    public DamageFrame beginDamage() {
+        return damageDepth++ == 0 ? null : new DamageFrame(this);
+    }
+
+    public void endDamage(DamageFrame previous) {
+        damageDepth--;
+        if (previous != null) previous.restore(this);
+    }
+
+    public static final class DamageFrame {
+        private final BattleEntity actor;
+        private final BattleEntity target;
+        private final int rawDamage;
+        private final int finalDamage;
+        private final String damageType;
+        private final DamageSource damageSource;
+        private final boolean criticalHit;
+        private final boolean hit;
+        private final boolean dodged;
+        private final int shieldAbsorbed;
+
+        private DamageFrame(BattleContext context) {
+            actor = context.currentActor;
+            target = context.currentTarget;
+            rawDamage = context.rawDamage;
+            finalDamage = context.finalDamage;
+            damageType = context.damageType;
+            damageSource = context.damageSource;
+            criticalHit = context.isCriticalHit;
+            hit = context.isHit;
+            dodged = context.isDodged;
+            shieldAbsorbed = context.shieldAbsorbed;
+        }
+
+        private void restore(BattleContext context) {
+            context.currentActor = actor;
+            context.currentTarget = target;
+            context.rawDamage = rawDamage;
+            context.finalDamage = finalDamage;
+            context.damageType = damageType;
+            context.damageSource = damageSource;
+            context.isCriticalHit = criticalHit;
+            context.isHit = hit;
+            context.isDodged = dodged;
+            context.shieldAbsorbed = shieldAbsorbed;
+        }
     }
 
     public void resetDamageData() {

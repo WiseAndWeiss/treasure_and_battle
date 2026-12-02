@@ -54,7 +54,7 @@ public class BattleAction {
 
     public static BattleAction useItem(BattleEntity actor, BattleEntity target,
                                        String consumableId, String displayName) {
-        return new BattleAction(ActionType.ITEM, actor, target, 0, 0, 0, 1.0, consumableId, displayName);
+        return new BattleAction(ActionType.ITEM, actor, target, 1, 0, 0, 1.0, consumableId, displayName);
     }
 
     public ActionType getType() { return type; }
