@@ -225,13 +225,13 @@ public class ConsumableManager {
 
         if (e.target == Target.ALL_ENEMIES) {
             for (Monster m : ctx.getAliveMonsters()) {
-                DamageManager.getInstance(player.getContext()).dealDamage(DamageConfig.itemDamage(), null, m, dmg, ctx);
+                DamageManager.getInstance(player.getContext()).dealDamage(DamageConfig.itemDamage(), player, m, dmg, ctx);
                 ctx.addLog(LogType.DAMAGE, "对[%s]造成 %d 伤害", m.getName(), dmg);
                 applyDebuffs(ctx, m, dmg, e.debuffs);
             }
         } else {
             if (target.isDead()) return true;
-            DamageManager.getInstance(player.getContext()).dealDamage(DamageConfig.itemDamage(), null, target, dmg, ctx);
+            DamageManager.getInstance(player.getContext()).dealDamage(DamageConfig.itemDamage(), player, target, dmg, ctx);
             ctx.addLog(LogType.DAMAGE, "对[%s]造成 %d 伤害", target.getName(), dmg);
             applyDebuffs(ctx, target, dmg, e.debuffs);
         }

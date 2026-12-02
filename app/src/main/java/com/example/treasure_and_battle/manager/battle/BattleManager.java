@@ -197,6 +197,7 @@ public class BattleManager {
     /** 玩家可以保留剩余行动点并结束当前回合。 */
     public boolean endPlayerTurn(BattleContext ctx) {
         if (ctx == null || ctx.isBattleEnded || !ctx.isPlayerTurn) return false;
+        BuffManager.getInstance(context).skipFrozenTurn(ctx.player, ctx);
         ctx.isPlayerTurn = false;
         ctx.actionOrderIndex++;
         return true;
@@ -230,6 +231,16 @@ public class BattleManager {
 
             BattleEntity actor = ctx.roundActionOrder.get(ctx.actionOrderIndex);
             if (actor == null || actor.isDead() || (actor instanceof Monster && ((Monster) actor).isEscaped())) {
+                ctx.actionOrderIndex++;
+                continue;
+            }
+
+            // 在实体自己的行动时机消耗冻结，确保行动后受到的冻结延续到下一回合。
+            if (BuffManager.getInstance(context).skipFrozenTurn(actor, ctx)) {
+                if (actor instanceof Monster) {
+                    skipRemainingIntents(ctx, (Monster) actor);
+                }
+                ctx.isPlayerTurn = false;
                 ctx.actionOrderIndex++;
                 continue;
             }
@@ -431,6 +442,19 @@ public class BattleManager {
     // ====================== 【核心规则实现】功能清单具体逻辑 ======================
 
     // ====================== 7. 怪物行动阶段（UI驱动：改为逐步执行） ======================
+    private static void skipRemainingIntents(BattleContext ctx, Monster monster) {
+        String key = monster.getBattleKey();
+        List<RevealedIntent> intents = ctx.monsterRevealedIntents.get(key);
+        if (intents != null) {
+            for (RevealedIntent intent : intents) {
+                if (intent.resolution == RevealedIntent.Resolution.PLANNED) {
+                    intent.resolution = RevealedIntent.Resolution.SKIPPED;
+                }
+            }
+        }
+        ctx.monsterIntentStepIndex.remove(key);
+    }
+
     private boolean prepareMonsterAction(BattleContext ctx, Monster m) {
         List<RevealedIntent> revealed = ctx.monsterRevealedIntents.get(m.getBattleKey());
         if (revealed == null || revealed.isEmpty()) {
@@ -448,11 +472,9 @@ public class BattleManager {
             return false;
         }
 
-        RevealedIntent ri = revealed.get(idx);
-        ri.executed = true;
-
-        BattleAction action = toBattleAction(ctx, m, ri.intent);
-        ctx.pendingMonsterAction = action;
+        RevealedIntent intent = revealed.get(idx);
+        ctx.pendingMonsterAction = toBattleAction(ctx, m, intent.intent);
+        ctx.pendingMonsterIntent = intent;
 
         int nextIdx = idx + 1;
         boolean hasMore = nextIdx < revealed.size();
@@ -463,11 +485,26 @@ public class BattleManager {
 
     public void executePendingMonsterAction(BattleContext ctx) {
         BattleAction action = ctx.pendingMonsterAction;
+        RevealedIntent intent = ctx.pendingMonsterIntent;
         ctx.pendingMonsterAction = null;
-        if (action == null || ctx.isBattleEnded || action.getActor().isDead()) return;
+        ctx.pendingMonsterIntent = null;
+        if (action == null || ctx.isBattleEnded) return;
+
+        Monster monster = (Monster) action.getActor();
+        if (BuffManager.getInstance(context).skipFrozenTurn(monster, ctx)) {
+            skipRemainingIntents(ctx, monster);
+            if (ctx.actionOrderIndex < ctx.roundActionOrder.size()
+                    && ctx.roundActionOrder.get(ctx.actionOrderIndex) == monster) {
+                ctx.actionOrderIndex++;
+            }
+            return;
+        }
 
         ctx.resetDamageData();
-        submitBattleAction(ctx, action);
+        boolean executed = submitBattleAction(ctx, action);
+        if (intent != null) {
+            intent.resolution = executed ? RevealedIntent.Resolution.EXECUTED : RevealedIntent.Resolution.SKIPPED;
+        }
         checkDeath(ctx);
     }
 
@@ -527,6 +564,7 @@ public class BattleManager {
     }
 
     public boolean executePlayerEscape(BattleContext ctx, boolean doChaseOnFail) {
+        if (BuffManager.isFrozen(ctx.player)) return false;
         ctx.addLog(LogType.ACTION, "玩家尝试逃跑...");
 
         if (!ctx.player.consumeActionPoints(1)) {
@@ -627,7 +665,7 @@ public class BattleManager {
 
         BattleEntity actor = action.getActor();
         BattleEntity target = action.getTarget();
-        if (actor.isDead()) return false;
+        if (actor.isDead() || BuffManager.isFrozen(actor)) return false;
         if (actor.getCurrentActionPoints() < action.getApCost()) {
             ctx.addLog(LogType.SYSTEM, "[%s] 行动点不足，无法执行 [%s]。", actor.getName(), action.getDisplayName());
             return false;
@@ -680,7 +718,8 @@ public class BattleManager {
     }
 
     public boolean submitPlayerSkill(BattleContext ctx, ActiveSkill skill, @Nullable Monster target) {
-        return ctx.isPlayerTurn && !ctx.isBattleEnded && (target == null || isValidEnemy(ctx, target))
+        return ctx.isPlayerTurn && !ctx.isBattleEnded && !BuffManager.isFrozen(ctx.player)
+                && (target == null || isValidEnemy(ctx, target))
                 && castSkill(ctx, ctx.player, skill, target);
     }
 
@@ -697,7 +736,8 @@ public class BattleManager {
     }
 
     public boolean submitPlayerItem(BattleContext ctx, ConsumableItem item, @Nullable Monster target) {
-        return ctx.isPlayerTurn && !ctx.isBattleEnded && executeUseItem(ctx, item, target, 1, 0);
+        return ctx.isPlayerTurn && !ctx.isBattleEnded && !BuffManager.isFrozen(ctx.player)
+                && executeUseItem(ctx, item, target, 1, 0);
     }
 
     private boolean executeUseItem(BattleContext ctx, ConsumableItem item, @Nullable BattleEntity target,

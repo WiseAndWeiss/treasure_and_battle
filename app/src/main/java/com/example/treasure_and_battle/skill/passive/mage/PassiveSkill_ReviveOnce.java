@@ -44,7 +44,7 @@ public class PassiveSkill_ReviveOnce extends PassiveSkill {
 
         // 计算复活后的HP
         int maxHp = owner.getFinalAttributes().maxHp;
-        int reviveHp = (int) (maxHp * revivePercent / 100.0f);
+        int reviveHp = Math.max(1, (int) (maxHp * revivePercent / 100.0f));
 
         // 设置HP（复活）
         owner.setCurrentHp(reviveHp);

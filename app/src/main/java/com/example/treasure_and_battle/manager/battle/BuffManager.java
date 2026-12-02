@@ -2,6 +2,7 @@ package com.example.treasure_and_battle.manager.battle;
 
 import android.content.Context;
 import com.example.treasure_and_battle.buff.BaseBuff;
+import com.example.treasure_and_battle.buff.impl.control.FrozenDebuff;
 import com.example.treasure_and_battle.buff.BuffFactory;
 import com.example.treasure_and_battle.battle.BattleContext;
 import com.example.treasure_and_battle.model.entity.BattleEntity;
@@ -206,6 +207,30 @@ public class BuffManager {
     }
 
     // ====================== 4. 生命周期管理 ======================
+    public static boolean isFrozen(BattleEntity entity) {
+        for (BaseBuff buff : entity.getActiveBuffList()) {
+            if (buff instanceof FrozenDebuff && !buff.isExpired()) return true;
+        }
+        return false;
+    }
+
+    public boolean skipFrozenTurn(BattleEntity entity, BattleContext context) {
+        boolean skipped = false;
+        Iterator<BaseBuff> buffs = entity.getActiveBuffList().iterator();
+        while (buffs.hasNext()) {
+            BaseBuff buff = buffs.next();
+            if (!(buff instanceof FrozenDebuff) || buff.isExpired()) continue;
+            skipped = true;
+            if (((FrozenDebuff) buff).skipTurn()) buffs.remove();
+        }
+        if (skipped) {
+            entity.markAttributeCacheDirty();
+            context.addLog(com.example.treasure_and_battle.battle.log.LogType.BUFF,
+                    "【冻结】[%s] 跳过本次行动。", entity.getName());
+        }
+        return skipped;
+    }
+
     public void tickBuffs(BattleEntity entity) {
         List<BaseBuff> buffList = entity.getActiveBuffList();
         boolean needInvalidate = false;

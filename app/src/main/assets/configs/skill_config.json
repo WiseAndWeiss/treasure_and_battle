@@ -1089,7 +1089,7 @@
       "detailedDesc": "首次受到致命伤害时，将生命值恢复至{x}%，每场战斗仅限触发一次",
       "skillType": "PASSIVE",
       "skillRangeType": "NONE",
-      "skillTriggerTypes": ["ON_DEATH"],
+      "skillTriggerTypes": ["ON_BATTLE_START", "ON_DEATH"],
       "maxLevel": 5,
       "cooldown": 0,
       "costParamsList": [],

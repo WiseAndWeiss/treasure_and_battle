@@ -32,12 +32,12 @@ public class BattleContext {
     public static class RevealedIntent {
         public final ActionIntent intent;
         public final boolean seenThrough;
-        public boolean executed;
+        public enum Resolution { PLANNED, EXECUTED, SKIPPED }
+        public Resolution resolution = Resolution.PLANNED;
 
         public RevealedIntent(ActionIntent intent, boolean seenThrough) {
             this.intent = intent;
             this.seenThrough = seenThrough;
-            this.executed = false;
         }
     }
 
@@ -82,6 +82,7 @@ public class BattleContext {
         isBattleEnded = true;
         isPlayerTurn = false;
         pendingMonsterAction = null;
+        pendingMonsterIntent = null;
         battleResult = result;
     }
 
@@ -116,6 +117,7 @@ public class BattleContext {
     public transient Map<String, Integer> monsterIntentStepIndex = new java.util.HashMap<>();
     /** 已选定的怪物动作。正常推进会在返回界面前提交该动作。 */
     public transient com.example.treasure_and_battle.battle.action.BattleAction pendingMonsterAction;
+    public transient RevealedIntent pendingMonsterIntent;
 
     // ====================== 待领取的掉落物 ======================
     /** 战斗胜利后生成的掉落物列表，玩家可选择逐件拿取或全部拿取 */

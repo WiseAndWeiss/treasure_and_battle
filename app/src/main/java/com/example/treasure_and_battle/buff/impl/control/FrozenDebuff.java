@@ -21,6 +21,17 @@ public class FrozenDebuff extends BaseBuff {
                 isDispellable, maxDuration, maxStackCount, refreshOnApply, buffValue);
     }
 
+    /** 冻结只消耗被跳过的行动机会，回合结束不会提前清除刚施加的冻结。 */
+    @Override
+    public boolean tick() {
+        return isExpired();
+    }
+
+    /** 返回本次跳过后是否已耗尽冻结时间。 */
+    public boolean skipTurn() {
+        return super.tick();
+    }
+
     @Override
     public void applyAttributeBonus(AttributeSet attributeSet) {
         // 冻结只限制行动，不影响基础面板属性

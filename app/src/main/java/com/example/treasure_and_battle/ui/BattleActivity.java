@@ -51,6 +51,7 @@ import com.example.treasure_and_battle.ui.animation.BattleAnimationManager;
 import com.example.treasure_and_battle.ui.animation.signal.AnimationSignal;
 import com.example.treasure_and_battle.ui.animation.signal.AnimationSignalPipeline;
 import com.example.treasure_and_battle.manager.battle.BattleManager;
+import com.example.treasure_and_battle.manager.battle.BuffManager;
 import com.example.treasure_and_battle.manager.item.ConsumableManager;
 import com.example.treasure_and_battle.manager.item.InventoryManager;
 import com.example.treasure_and_battle.model.attribute.AttributeSet;
@@ -305,7 +306,7 @@ public class BattleActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                onBackPressed();
+                onBattleBackRequested();
             }
         });
         BattleSessionViewModel session = new ViewModelProvider(this).get(BattleSessionViewModel.class);
@@ -369,7 +370,7 @@ public class BattleActivity extends AppCompatActivity {
         btnItem.setOnClickListener(v -> onItemCommand());
         btnEscape.setOnClickListener(v -> onEscape());
         if (btnBack != null) {
-            btnBack.setOnClickListener(v -> onBackPressed());
+            btnBack.setOnClickListener(v -> onBattleBackRequested());
         }
         applyCommandButtonStyles();
         btnConfirm = findViewById(R.id.btn_battle_confirm);
@@ -593,13 +594,20 @@ public class BattleActivity extends AppCompatActivity {
         });
     }
 
-    @Override
-    public void onBackPressed() {
-        if (battleContext == null || battleContext.isBattleEnded) {
-            super.onBackPressed();
+    private void onBattleBackRequested() {
+        if (isFinishing() || isDestroyed()) return;
+        if (lootDialog != null && lootDialog.isShowing()) {
+            onLootLeave();
             return;
         }
-        if (isFinishing() || isDestroyed()) return;
+        if (battleContext == null) {
+            finish();
+            return;
+        }
+        if (battleContext.isBattleEnded) {
+            finishBattleAndExit();
+            return;
+        }
 
         int currentGold = (player != null && player.owner != null) ? player.owner.getGold() : 0;
         int estimatedLoss = Math.max(1, currentGold / 2);
@@ -1000,7 +1008,7 @@ public class BattleActivity extends AppCompatActivity {
             if (i > 0) ssb.append("\n");
 
             String label;
-            if (ri.executed) {
+            if (ri.resolution == RevealedIntent.Resolution.EXECUTED) {
                 label = intentLabel(ri.intent, m);
             } else if (ri.seenThrough && ri.intent != null) {
                 label = intentLabel(ri.intent, m);
@@ -1010,7 +1018,10 @@ public class BattleActivity extends AppCompatActivity {
 
             int start = ssb.length();
             ssb.append(label);
-            if (ri.executed) {
+            if (ri.resolution == RevealedIntent.Resolution.SKIPPED) {
+                ssb.append("（跳过）");
+            }
+            if (ri.resolution == RevealedIntent.Resolution.EXECUTED) {
                 ssb.setSpan(new StrikethroughSpan(), start, ssb.length(),
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
@@ -1291,6 +1302,10 @@ public class BattleActivity extends AppCompatActivity {
 
     private void onEscape() {
         if (!ensureBattleActive() || player.getCurrentActionPoints() <= 0) return;
+        if (BuffManager.isFrozen(player)) {
+            showFloatMsg("被冻结，无法行动");
+            return;
+        }
 
         boolean escaped = battleManager.executePlayerEscape(battleContext);
         if (escaped) {
@@ -2317,6 +2332,12 @@ public class BattleActivity extends AppCompatActivity {
                 .setCancelable(false)
                 .create();
 
+        lootDialog.getOnBackPressedDispatcher().addCallback(new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                onLootLeave();
+            }
+        });
         lootDialog.show();
         if (lootDialog.getWindow() != null) {
             lootDialog.getWindow().setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));

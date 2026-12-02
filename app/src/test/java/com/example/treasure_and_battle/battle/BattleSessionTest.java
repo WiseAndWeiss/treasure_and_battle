@@ -3,6 +3,7 @@ package com.example.treasure_and_battle.battle;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -10,7 +11,11 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 
 import com.example.treasure_and_battle.affix.impl.equip.trigger.EquipTriggerThornsAffix;
+import com.example.treasure_and_battle.affix.impl.monster.trigger.MonsterTriggerOnDeathExplodeAffix;
+import com.example.treasure_and_battle.buff.impl.control.FrozenDebuff;
+import com.example.treasure_and_battle.buff.impl.periodic.BurningDebuff;
 import com.example.treasure_and_battle.battle.BattleContext.BattleResult;
+import com.example.treasure_and_battle.battle.BattleContext.RevealedIntent;
 import com.example.treasure_and_battle.battle.BattleContext.SurpriseDirection;
 import com.example.treasure_and_battle.battle.action.ActionIntent;
 import com.example.treasure_and_battle.battle.action.BattleAction;
@@ -18,9 +23,14 @@ import com.example.treasure_and_battle.battle.damage.DamageConfig;
 import com.example.treasure_and_battle.battle.damage.DamageSource;
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.manager.battle.BattleManager;
+import com.example.treasure_and_battle.manager.battle.BuffManager;
 import com.example.treasure_and_battle.manager.battle.DamageManager;
+import com.example.treasure_and_battle.manager.battle.MonsterManager;
 import com.example.treasure_and_battle.manager.item.InventoryManager;
+import com.example.treasure_and_battle.manager.item.ItemManager;
+import com.example.treasure_and_battle.manager.skill.SkillManager;
 import com.example.treasure_and_battle.model.attribute.AttributeSet;
+import com.example.treasure_and_battle.model.buff.BuffType;
 import com.example.treasure_and_battle.model.common.Rarity;
 import com.example.treasure_and_battle.model.common.TriggerType;
 import com.example.treasure_and_battle.model.entity.BattleEntity;
@@ -35,8 +45,11 @@ import com.example.treasure_and_battle.model.profession.ProfessionType;
 import com.example.treasure_and_battle.model.skill.SkillRangeType;
 import com.example.treasure_and_battle.model.skill.SkillTemplate;
 import com.example.treasure_and_battle.model.skill.SkillType;
+import com.example.treasure_and_battle.skill.Skill;
+import com.example.treasure_and_battle.skill.SkillTree;
 import com.example.treasure_and_battle.skill.active.ActiveSkill;
 import com.example.treasure_and_battle.skill.passive.PassiveSkill;
+import com.example.treasure_and_battle.skill.passive.mage.PassiveSkill_ReviveOnce;
 import com.example.treasure_and_battle.utils.RandomUtils;
 
 import org.junit.Before;
@@ -339,6 +352,248 @@ public class BattleSessionTest {
         assertSame(enemy, session.currentActor);
         assertSame(player, session.currentTarget);
         assertEquals(DamageSource.PIERCING, session.damageSource);
+    }
+
+    @Test
+    public void freezeBeforeAnEnemyTurnSkipsItAndConsumesOneTurn() {
+        Player player = makePlayer();
+        Monster enemy = makeMonster("slow", 5, 1);
+        addBasicIntent(enemy);
+        BattleContext session = manager.bootstrapBattleForUi(
+                player, Collections.singletonList(enemy), SurpriseDirection.NONE);
+        List<RevealedIntent> intents = session.monsterRevealedIntents.get(enemy.getBattleKey());
+        int before = player.getCurrentHp();
+
+        freeze(enemy);
+        assertTrue(manager.endPlayerTurn(session));
+        assertNull(manager.advanceBattle(session));
+        assertEquals(RevealedIntent.Resolution.SKIPPED, intents.get(0).resolution);
+        assertEquals(before, player.getCurrentHp());
+        assertFalse(BuffManager.isFrozen(enemy));
+
+        assertTrue(manager.endPlayerTurn(session));
+        assertSame(enemy, manager.advanceBattle(session));
+        assertTrue(player.getCurrentHp() < before);
+    }
+
+    @Test
+    public void freezeAfterAnEnemyAlreadyActedSurvivesTheRoundBoundary() {
+        Player player = makePlayer();
+        Monster enemy = makeMonster("fast", 80, 1);
+        addBasicIntent(enemy);
+        BattleContext session = manager.bootstrapBattleForUi(
+                player, Collections.singletonList(enemy), SurpriseDirection.NONE);
+        int before = player.getCurrentHp();
+
+        freeze(enemy);
+        assertTrue(manager.endPlayerTurn(session));
+        assertNull(manager.advanceBattle(session));
+        assertEquals(2, session.currentRound);
+        assertEquals(before, player.getCurrentHp());
+        assertFalse(BuffManager.isFrozen(enemy));
+
+        assertTrue(manager.endPlayerTurn(session));
+        assertSame(enemy, manager.advanceBattle(session));
+        assertTrue(player.getCurrentHp() < before);
+    }
+
+    @Test
+    public void frozenPlayerCommandsCannotSpendResources() {
+        Player player = makePlayer();
+        Monster enemy = makeMonster("slow", 5, 0);
+        BattleContext session = manager.bootstrapBattleForUi(
+                player, Collections.singletonList(enemy), SurpriseDirection.NONE);
+        ConsumableItem healing = potion(heal(25));
+        assertTrue(InventoryManager.addItem(player.owner.getBagItems(), healing));
+        ActiveSkill skill = (ActiveSkill) SkillManager.getInstance(context).createSkillBySkillId("slash", 1);
+        int enemyHp = enemy.getCurrentHp();
+        int ap = player.getCurrentActionPoints();
+
+        freeze(player);
+        assertFalse(manager.submitPlayerAttack(session, enemy));
+        assertFalse(manager.submitPlayerItem(session, healing, null));
+        assertFalse(manager.submitPlayerSkill(session, skill, enemy));
+        assertFalse(manager.executePlayerEscape(session));
+        assertTrue(player.owner.getBagItems().contains(healing));
+        assertEquals(ap, player.getCurrentActionPoints());
+        assertEquals(enemyHp, enemy.getCurrentHp());
+        assertTrue(manager.endPlayerTurn(session));
+        assertFalse(BuffManager.isFrozen(player));
+    }
+
+    @Test
+    public void monsterPlansCooldownSkillOnlyOnceAndSeparatesSkippedIntent() {
+        Player player = makePlayer();
+        Monster enemy = MonsterManager.getInstance(context).createMonsterWithoutAffixes(3001);
+        initAttributes(enemy, 80, 2, 200, 15);
+        BattleContext session = manager.bootstrapBattleForUi(
+                player, Collections.singletonList(enemy), SurpriseDirection.NONE, false);
+        List<RevealedIntent> intents = session.monsterRevealedIntents.get(enemy.getBattleKey());
+        assertEquals(2, intents.size());
+        assertEquals("monster_throw_sand", intents.get(0).intent.getActionRefId());
+        assertEquals(ActionIntent.IntentType.ATTACK, intents.get(1).intent.getType());
+
+        // The skill becomes unavailable between planning and execution.
+        enemy.getMonsterSkill("monster_throw_sand").resetCooldown();
+        assertSame(enemy, manager.advanceBattle(session));
+        assertEquals(RevealedIntent.Resolution.SKIPPED, intents.get(0).resolution);
+        assertEquals(2, enemy.getCurrentActionPoints());
+        assertSame(enemy, manager.advanceBattle(session));
+        assertEquals(RevealedIntent.Resolution.EXECUTED, intents.get(1).resolution);
+        assertEquals(1, enemy.getCurrentActionPoints());
+    }
+
+    @Test
+    public void twoNormalEncountersUseFreshCooldownAndReviveState() {
+        Character mage = new Character(23, "mage", ProfessionType.MAGE, context);
+        SkillTree passive = mage.getProfession().getPassiveSkillTree();
+        for (String id : Arrays.asList("purify", "tough_guard", "glow_protect", "purify", "purify", "revive_once")) {
+            assertTrue(id, passive.levelUpSkill(id));
+        }
+        SkillTree active = mage.getProfession().getActiveSkillTree();
+        assertTrue(active.levelUpSkill("regulate_breath"));
+        Skill learnedRevive = passive.getLearnedSkill("revive_once");
+        Skill learnedHeal = active.getLearnedSkill("regulate_breath");
+
+        Player first = mage.generatePlayer();
+        Monster enemy = makeMonster("first", 1, 1);
+        initAttributes(enemy, 1, 1, 200, 50);
+        List<BattleEntity> kills = recordKills(enemy);
+        BattleContext firstBattle = manager.bootstrapBattleForUi(
+                first, Collections.singletonList(enemy), SurpriseDirection.NONE);
+        ActiveSkill healSkill = first.getActiveSkillList().get(0);
+        PassiveSkill_ReviveOnce firstRevive = getRevive(first);
+        assertTrue(manager.submitPlayerSkill(firstBattle, healSkill, null));
+        assertEquals(2, healSkill.getCurrentCooldown());
+        assertEquals(0, ((ActiveSkill) learnedHeal).getCurrentCooldown());
+
+        assertTrue(manager.endPlayerTurn(firstBattle));
+        assertSame(enemy, manager.advanceBattle(firstBattle));
+        assertTrue(firstRevive.isHasTriggered());
+        assertEquals(3, first.getCurrentHp());
+        assertTrue(kills.isEmpty());
+        assertFalse(firstBattle.isBattleEnded);
+
+        Player second = mage.generatePlayer();
+        ActiveSkill secondHeal = second.getActiveSkillList().get(0);
+        PassiveSkill_ReviveOnce secondRevive = getRevive(second);
+        assertNotSame(firstRevive, secondRevive);
+        assertNotSame(healSkill, secondHeal);
+        assertEquals(2, healSkill.getCurrentCooldown());
+        assertEquals(0, secondHeal.getCurrentCooldown());
+        assertFalse(secondRevive.isHasTriggered());
+        assertFalse(((PassiveSkill_ReviveOnce) learnedRevive).isHasTriggered());
+
+        assertNull(manager.advanceBattle(firstBattle));
+        assertTrue(manager.endPlayerTurn(firstBattle));
+        assertSame(enemy, manager.advanceBattle(firstBattle));
+        assertEquals(BattleResult.DEFEAT, firstBattle.battleResult);
+        assertEquals(Collections.singletonList(first), kills);
+
+        Monster secondEnemy = makeMonster("second", 1, 1);
+        initAttributes(secondEnemy, 1, 1, 200, 50);
+        BattleContext secondBattle = manager.bootstrapBattleForUi(
+                second, Collections.singletonList(secondEnemy), SurpriseDirection.NONE);
+        assertTrue(manager.endPlayerTurn(secondBattle));
+        assertSame(secondEnemy, manager.advanceBattle(secondBattle));
+        assertTrue(secondRevive.isHasTriggered());
+        assertEquals(3, second.getCurrentHp());
+        assertFalse(secondBattle.isBattleEnded);
+    }
+
+    @Test
+    public void lethalPeriodicDamageWithoutActorStillAllowsRevive() {
+        Player player = makePlayer();
+        player.addPassiveSkill((PassiveSkill) SkillManager.getInstance(context).createSkillBySkillId("revive_once", 1));
+        Monster enemy = makeMonster("no-ap", 5, 0);
+        BattleContext session = manager.bootstrapBattleForUi(
+                player, Collections.singletonList(enemy), SurpriseDirection.NONE);
+        player.setCurrentHp(1);
+        BurningDebuff burn = new BurningDebuff("test_burn", "燃烧", "", BuffType.DEBUFF,
+                true, -1, 20, true, 1f);
+        burn.setStack(20);
+        BuffManager.getInstance(context).addBuff(player, burn);
+
+        assertTrue(manager.endPlayerTurn(session));
+        assertNull(manager.advanceBattle(session));
+        assertFalse(session.isBattleEnded);
+        assertEquals(45, player.getCurrentHp());
+    }
+
+    @Test
+    public void twoHitSlashTriggersKillAndExplosionOnce() {
+        Player player = makePlayer();
+        Monster enemy = explodingMonster();
+        List<BattleEntity> kills = recordKills(player);
+        BattleContext session = manager.bootstrapBattleForUi(
+                player, Collections.singletonList(enemy), SurpriseDirection.NONE);
+        ActiveSkill slash = (ActiveSkill) SkillManager.getInstance(context).createSkillBySkillId("slash", 3);
+        int before = player.getCurrentHp();
+
+        assertTrue(manager.submitPlayerSkill(session, slash, enemy));
+        assertEquals(BattleResult.VICTORY, session.battleResult);
+        assertEquals(Collections.singletonList(enemy), kills);
+        assertEquals(1, explosionCount(session));
+        assertTrue(player.getCurrentHp() < before);
+    }
+
+    @Test
+    public void fireBombCreditsThrowerAndTriggersDeathExplosion() {
+        Player player = makePlayer();
+        Monster enemy = explodingMonster();
+        List<BattleEntity> kills = recordKills(player);
+        BattleContext session = manager.bootstrapBattleForUi(
+                player, Collections.singletonList(enemy), SurpriseDirection.NONE);
+        ConsumableItem bomb = ItemManager.getInstance(context).createConsumable("bomb_fire");
+        assertTrue(InventoryManager.addItem(player.owner.getBagItems(), bomb));
+        int before = player.getCurrentHp();
+
+        assertTrue(manager.submitPlayerItem(session, bomb, null));
+        assertEquals(Collections.singletonList(enemy), kills);
+        assertEquals(1, explosionCount(session));
+        assertTrue(player.getCurrentHp() < before);
+        assertEquals(BattleResult.VICTORY, session.battleResult);
+    }
+
+    private static PassiveSkill_ReviveOnce getRevive(Player player) {
+        return player.getPassiveSkillList().stream()
+                .filter(PassiveSkill_ReviveOnce.class::isInstance)
+                .map(PassiveSkill_ReviveOnce.class::cast)
+                .findFirst().orElseThrow(AssertionError::new);
+    }
+
+    private void freeze(BattleEntity target) {
+        BuffManager.getInstance(context).addBuff(target,
+                new FrozenDebuff("test_freeze", "冻结", "", BuffType.DEBUFF, false, 1, 1, false, 0f));
+    }
+
+    private Monster explodingMonster() {
+        Monster enemy = makeMonster("exploding", 5, 1);
+        enemy.setCurrentHp(1);
+        enemy.addAffix(new MonsterTriggerOnDeathExplodeAffix(6007, "自爆", "", Rarity.RARE,
+                TriggerType.ON_DEATH, 0.1f));
+        return enemy;
+    }
+
+    private static long explosionCount(BattleContext session) {
+        return session.battleLogs.stream()
+                .filter(log -> log.getFormattedMessage().contains("自爆对"))
+                .count();
+    }
+
+    private static List<BattleEntity> recordKills(BattleEntity actor) {
+        List<BattleEntity> kills = new ArrayList<>();
+        SkillTemplate template = new SkillTemplate();
+        template.setSkillType(SkillType.PASSIVE);
+        template.setSkillTriggerTypes(Collections.singletonList(TriggerType.ON_KILL));
+        template.setSkillName("kill observer");
+        actor.addPassiveSkill(new PassiveSkill(template) {
+            @Override
+            public void onKill(BattleEntity owner, BattleEntity target, BattleContext ctx) {
+                kills.add(target);
+            }
+        });
+        return kills;
     }
 
     private BattleContext replayOnePlayerTurn(boolean step) {

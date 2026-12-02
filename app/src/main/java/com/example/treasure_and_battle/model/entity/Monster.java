@@ -9,10 +9,12 @@ import com.example.treasure_and_battle.skill.active.ActiveSkill;
 import com.example.treasure_and_battle.utils.AttributeUtils;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 
 /**
  * 敌对实体类 (Monster)
@@ -98,6 +100,7 @@ public class Monster extends BattleEntity {
 
     public List<ActionIntent> decideNextTurnIntents() {
         List<ActionIntent> chosenIntents = new ArrayList<>();
+        Set<String> reservedCooldowns = new HashSet<>();
 
         int remainingAp = this.currentActionPoints;
         int remainingMp = this.currentMp;
@@ -109,7 +112,7 @@ public class Monster extends BattleEntity {
         while (remainingAp > 0) {
             List<ActionIntent> availableIntents = new ArrayList<>();
             for (ActionIntent i : intentPool) {
-                if (isIntentAvailable(i, remainingAp, remainingMp)) {
+                if (isIntentAvailable(i, remainingAp, remainingMp, reservedCooldowns)) {
                     availableIntents.add(i);
                 }
             }
@@ -124,6 +127,11 @@ public class Monster extends BattleEntity {
             }
 
             chosenIntents.add(selected);
+            if (selected.getType() == ActionIntent.IntentType.SKILL) {
+                ActiveSkill skill = monsterSkillMap.get(selected.getActionRefId());
+                // 按已规划施法预留冷却，避免同一轮预告两次只能施放一次的技能。
+                if (skill != null && skill.getCooldown() > 0) reservedCooldowns.add(selected.getActionRefId());
+            }
             remainingAp -= selected.getApCost();
             remainingMp -= selected.getMpCost();
 
@@ -135,7 +143,8 @@ public class Monster extends BattleEntity {
         return chosenIntents;
     }
 
-    private boolean isIntentAvailable(ActionIntent intent, int remainingAp, int remainingMp) {
+    private boolean isIntentAvailable(ActionIntent intent, int remainingAp, int remainingMp,
+                                      Set<String> reservedCooldowns) {
         if (intent == null) return false;
         if (intent.getApCost() > remainingAp || intent.getMpCost() > remainingMp) return false;
 
@@ -148,7 +157,8 @@ public class Monster extends BattleEntity {
 
         if (intent.getType() == ActionIntent.IntentType.SKILL) {
             ActiveSkill skill = monsterSkillMap.get(intent.getActionRefId());
-            if (skill != null && !skill.isCooldownReady()) return false;
+            if (reservedCooldowns.contains(intent.getActionRefId())
+                    || (skill != null && !skill.isCooldownReady())) return false;
         }
 
         return true;

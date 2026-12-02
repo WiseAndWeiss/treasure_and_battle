@@ -305,17 +305,16 @@ public class Character {
     private void injectSkills(Player player) {
         if (profession == null) return;
 
-        for (Skill skill : profession.getLearnedActiveSkill()) {
-            if (skill instanceof ActiveSkill) {
-                ((ActiveSkill) skill).clearCooldown();
-                player.addActiveSkill((ActiveSkill) skill);
-            }
+        // 职业技能保存等级，冷却和被动触发标记归各自战局的技能实例。
+        SkillManager skillManager = SkillManager.getInstance(mContext);
+        for (Skill learned : profession.getLearnedActiveSkill()) {
+            Skill skill = skillManager.createSkillByTemplateId(learned.getTemplateId(), learned.getLevel());
+            if (skill instanceof ActiveSkill) player.addActiveSkill((ActiveSkill) skill);
         }
         List<PassiveSkill> passiveSkills = new ArrayList<>();
-        for (Skill skill : profession.getLearnedPassiveSkill()) {
-            if (skill instanceof PassiveSkill) {
-                passiveSkills.add((PassiveSkill) skill);
-            }
+        for (Skill learned : profession.getLearnedPassiveSkill()) {
+            Skill skill = skillManager.createSkillByTemplateId(learned.getTemplateId(), learned.getLevel());
+            if (skill instanceof PassiveSkill) passiveSkills.add((PassiveSkill) skill);
         }
         player.setPassiveSkillList(passiveSkills);
     }

@@ -1,6 +1,8 @@
 package com.example.treasure_and_battle.manager.battle;
 
 import android.content.Context;
+
+import androidx.annotation.Nullable;
 import com.example.treasure_and_battle.battle.BattleContext;
 import com.example.treasure_and_battle.battle.damage.DamageConfig;
 import com.example.treasure_and_battle.battle.damage.DamageSource;
@@ -76,17 +78,24 @@ public class DamageManager {
     private int resolveDamage(DamageConfig config, BattleEntity attacker, BattleEntity target,
                               int baseDamage, BattleContext ctx) {
         ctx.resetDamageData();
-        ctx.currentActor = attacker;
         ctx.currentTarget = target;
         ctx.damageType = config.damageType.name();
         ctx.damageSource = config.damageSource;
+        ctx.currentActor = attacker;
+        if (target.isDead()) {
+            ctx.isHit = false;
+            return 0;
+        }
 
-        AttributeSet attackerAttr = attacker != null ? attacker.getFinalAttributes() : null;
+        // 投掷者拥有击杀归属，但道具不进入普通攻击的施伤与受击钩子。
+        BattleEntity attackActor = config.damageSource == DamageSource.ITEM ? null : attacker;
+        ctx.currentActor = attackActor;
+        AttributeSet attackerAttr = attackActor != null ? attackActor.getFinalAttributes() : null;
         AttributeSet targetAttr = target.getFinalAttributes();
 
         // ===== 阶段①：闪避判定 =====
         ctx.rawDamage = baseDamage;
-        if (config.canDodge && attacker != null) {
+        if (config.canDodge && attackActor != null) {
             float hitChance = clampHitChance(attackerAttr, targetAttr);
             ctx.isHit = RandomUtils.checkProbability(hitChance);
             ctx.isDodged = !ctx.isHit;
@@ -94,7 +103,7 @@ public class DamageManager {
                 ctx.rawDamage = 0;
                 ctx.finalDamage = 0;
                 ctx.isCriticalHit = false;
-                triggerOnMiss(attacker, target, ctx);
+                triggerOnMiss(attackActor, target, ctx);
                 return 0;
             }
         } else {
@@ -105,27 +114,27 @@ public class DamageManager {
         // ===== 阶段②：暴击判定 =====
         ctx.rawDamage = baseDamage;
         ctx.isCriticalHit = false;
-        if (config.canCrit && attacker != null) {
+        if (config.canCrit && attackActor != null) {
             boolean isPhy = config.damageType == DamageType.PHYSICAL;
             float critRate = clampProbability(isPhy ? attackerAttr.physicalCritRate : attackerAttr.magicalCritRate);
             ctx.isCriticalHit = RandomUtils.checkProbability(critRate);
             if (ctx.isCriticalHit) {
                 float critDmg = isPhy ? attackerAttr.physicalCritDmg : attackerAttr.magicalCritDmg;
                 ctx.rawDamage = (int)(ctx.rawDamage * critDmg);
-                triggerOnCrit(config, attacker, target, ctx);
+                triggerOnCrit(config, attackActor, target, ctx);
             }
         }
 
         // ===== 阶段③：伤害前拦截（被动技能 + Buff 可修改伤害） =====
         ctx.finalDamage = ctx.rawDamage;
-        if (attacker != null) {
+        if (attackActor != null) {
             ctx.finalDamage = PassiveSkillManager.getInstance()
-                    .triggerBeforeDamage(attacker, target, ctx.finalDamage, ctx, TriggerType.ON_BEFORE_DAMAGE_DEALT);
+                    .triggerBeforeDamage(attackActor, target, ctx.finalDamage, ctx, TriggerType.ON_BEFORE_DAMAGE_DEALT);
         }
         ctx.finalDamage = PassiveSkillManager.getInstance()
-                .triggerBeforeDamage(target, attacker, ctx.finalDamage, ctx, TriggerType.ON_BEFORE_DAMAGE_TAKEN);
+                .triggerBeforeDamage(target, attackActor, ctx.finalDamage, ctx, TriggerType.ON_BEFORE_DAMAGE_TAKEN);
         ctx.finalDamage = BuffManager.getInstance(context)
-                .triggerBeforeDamageReceivedEvent(target, attacker, ctx.finalDamage, ctx);
+                .triggerBeforeDamageReceivedEvent(target, attackActor, ctx.finalDamage, ctx);
 
         // ===== 阶段④：防御力减免 =====
         if (config.useDefense && targetAttr != null) {
@@ -147,20 +156,33 @@ public class DamageManager {
             ctx.finalDamage = applyShieldAbsorption(ctx, target, ctx.finalDamage);
         }
 
-        // ===== 阶段⑦：扣除HP =====
+        // 嵌套触发可能已击杀目标，外层命中不能重复扣血或结算死亡。
+        if (target.isDead()) {
+            ctx.currentActor = attacker;
+            ctx.finalDamage = 0;
+            ctx.isHit = false;
+            return 0;
+        }
+
+        boolean lethalHit = false;
         if (ctx.finalDamage > 0) {
             target.takeDamage(ctx.finalDamage);
+            lethalHit = target.isDead();
         }
 
-        // ===== 阶段⑧：后置触发 =====
-        triggerAfterDamage(config, attacker, target, ctx);
-
-        if (config.triggerOnHitPostEvents && ctx.isHit && attacker != null) {
-            PassiveSkillManager.getInstance().trigger(attacker, ctx, TriggerType.ON_HIT);
-            BuffManager.getInstance(context).triggerBuffs(attacker, ctx, TriggerType.ON_HIT);
-            AffixManager.getInstance(context).triggerAffixes(attacker, ctx, TriggerType.ON_HIT);
+        triggerAfterDamage(attackActor, target, ctx);
+        if (lethalHit && target.isDead()) {
+            ctx.currentActor = attacker;
+            resolveDeath(attacker, target, ctx);
         }
 
+        if (config.triggerOnHitPostEvents && ctx.isHit && attackActor != null) {
+            PassiveSkillManager.getInstance().trigger(attackActor, ctx, TriggerType.ON_HIT);
+            BuffManager.getInstance(context).triggerBuffs(attackActor, ctx, TriggerType.ON_HIT);
+            AffixManager.getInstance(context).triggerAffixes(attackActor, ctx, TriggerType.ON_HIT);
+        }
+
+        ctx.currentActor = attacker;
         return ctx.finalDamage;
     }
 
@@ -209,7 +231,7 @@ public class DamageManager {
 
     // ====================== 伤害后置触发 ======================
 
-    private void triggerAfterDamage(DamageConfig config, BattleEntity attacker, BattleEntity target, BattleContext ctx) {
+    private void triggerAfterDamage(BattleEntity attacker, BattleEntity target, BattleContext ctx) {
         if (ctx.finalDamage <= 0) return;
 
         if (attacker != null) {
@@ -226,15 +248,20 @@ public class DamageManager {
 
         BuffManager.getInstance(context).triggerBuffs(target, ctx, TriggerType.ON_AFTER_DAMAGE_TAKEN);
         AffixManager.getInstance(context).triggerAffixes(target, ctx, TriggerType.ON_AFTER_DAMAGE_TAKEN);
+    }
 
-        if (target.isDead() && attacker != null) {
+    private void resolveDeath(@Nullable BattleEntity attacker, BattleEntity target, BattleContext ctx) {
+        // 起死回生先处理。恢复生命后，该次致命伤不计为实际击杀。
+        PassiveSkillManager.getInstance().trigger(target, ctx, TriggerType.ON_DEATH);
+        if (!target.isDead()) return;
+
+        if (attacker != null) {
             PassiveSkillManager.getInstance().trigger(attacker, target, ctx, TriggerType.ON_KILL);
-            PassiveSkillManager.getInstance().trigger(target, ctx, TriggerType.ON_DEATH);
             BuffManager.getInstance(context).triggerBuffs(attacker, ctx, TriggerType.ON_KILL);
             AffixManager.getInstance(context).triggerAffixes(attacker, ctx, TriggerType.ON_KILL);
-            BuffManager.getInstance(context).triggerBuffs(target, ctx, TriggerType.ON_DEATH);
-            AffixManager.getInstance(context).triggerAffixes(target, ctx, TriggerType.ON_DEATH);
         }
+        BuffManager.getInstance(context).triggerBuffs(target, ctx, TriggerType.ON_DEATH);
+        AffixManager.getInstance(context).triggerAffixes(target, ctx, TriggerType.ON_DEATH);
     }
 
     // ====================== 防御结算 ======================
