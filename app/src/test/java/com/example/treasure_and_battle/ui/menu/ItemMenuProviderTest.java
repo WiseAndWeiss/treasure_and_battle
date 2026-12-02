@@ -1,5 +1,6 @@
 package com.example.treasure_and_battle.ui.menu;
 
+import android.app.Application;
 import android.content.Context;
 
 import com.example.treasure_and_battle.character.Character;
@@ -16,6 +17,10 @@ import com.example.treasure_and_battle.ui.PlayerCharacterHolder;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,9 +34,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 33, application = Application.class)
 public class ItemMenuProviderTest {
 
     private Context context;
@@ -56,15 +61,9 @@ public class ItemMenuProviderTest {
 
     @Before
     public void setUp() {
-        context = mock(Context.class);
-        android.app.Application mockApp = mock(android.app.Application.class);
-        when(context.getApplicationContext()).thenReturn(mockApp);
-        try {
-            testCharacter = new Character(99, "测试角色", ProfessionType.WARRIOR, context);
-            PlayerCharacterHolder.setForTesting(testCharacter);
-        } catch (Exception e) {
-            testCharacter = null;
-        }
+        context = RuntimeEnvironment.getApplication();
+        testCharacter = new Character(99, "测试角色", ProfessionType.WARRIOR, context);
+        PlayerCharacterHolder.setForTesting(testCharacter);
 
         lastViewed = new AtomicReference<>();
         lastDiscarded = new AtomicReference<>();
@@ -510,7 +509,6 @@ public class ItemMenuProviderTest {
 
     @Test
     public void testEquipmentProvider_EquipAlwaysEnabledRegardlessOfSlot() {
-        org.junit.Assume.assumeNotNull("Character creation requires real context (Robolectric)", testCharacter);
         Character ch = testCharacter;
         ch.unequip(EquipSlot.WEAPON);
 
@@ -534,9 +532,6 @@ public class ItemMenuProviderTest {
 
     @Test
     public void testEquipmentProvider_EquipActionExecution() {
-        org.junit.Assume.assumeNotNull("Character creation requires real context (Robolectric)", testCharacter);
-        Character ch = testCharacter;
-
         ItemMenuProviderFactory factory = new ItemMenuProviderFactory(context, viewCallback, discardCallback, false);
         factory.registerEquipment(equipCallback, null);
         factory.registerConsumable(useCallback);

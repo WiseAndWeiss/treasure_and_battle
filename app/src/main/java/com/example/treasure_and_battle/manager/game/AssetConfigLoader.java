@@ -62,7 +62,7 @@ public final class AssetConfigLoader {
             return decode(context.getAssets().open(assetPath), assetPath, type, convert);
         } catch (ConfigException e) {
             throw e;
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             throw new ConfigException(assetPath, e);
         }
     }

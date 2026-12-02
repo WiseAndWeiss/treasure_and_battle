@@ -91,9 +91,36 @@ public class ConsumableManager {
         if (character == null || item == null || item.getEffects() == null || item.getEffects().isEmpty())
             return false;
 
+        boolean hasApplicableEffect = false;
         for (Effect effect : item.getEffects()) {
-            boolean ok = dispatchOutBattle(character, item, effect, context);
-            if (!ok) return false;
+            if (effect == null || effect.type == null) return false;
+            switch (effect.type) {
+                case HEAL_HP:
+                case HEAL_MP:
+                case UTILITY_PASSIVE:
+                case UTILITY_ACTIVE:
+                    hasApplicableEffect = true;
+                    break;
+                case BUFF:
+                    // Hybrid items restore resources outside combat and apply round buffs only in combat.
+                    if (!item.isUsableInBattle() || effect.buffs == null
+                            || !effect.buffs.stream().allMatch(Objects::nonNull)) return false;
+                    break;
+                default:
+                    return false;
+            }
+        }
+        if (!hasApplicableEffect) return false;
+
+        int previousHp = character.getCurrentHp();
+        int previousMp = character.getCurrentMp();
+        for (Effect effect : item.getEffects()) {
+            if (effect.type == ConsumableItem.EffectType.BUFF) continue;
+            if (!dispatchOutBattle(character, item, effect, context)) {
+                character.setCurrentHp(previousHp);
+                character.setCurrentMp(previousMp);
+                return false;
+            }
         }
         return true;
     }

@@ -703,10 +703,11 @@ public class BattleManager {
     private boolean executeUseItem(BattleContext ctx, ConsumableItem item, @Nullable BattleEntity target,
                                    int apCost, int mpCost) {
         Player player = ctx.player;
-        if (player.owner == null || player.getCurrentActionPoints() < apCost
+        if (item == null || player.owner == null || player.getCurrentActionPoints() < apCost
                 || player.getCurrentMp() < mpCost || !item.isUsableInBattle() || item.getCount() <= 0) return false;
         List<Item> bag = player.owner.getBagItems();
-        if (!bag.contains(item)) return false;
+        int slot = bag.indexOf(item);
+        if (slot < 0) return false;
         if (ConsumableManager.needsMonsterTarget(item) && !isValidEnemy(ctx, target)) return false;
 
         setActionActors(ctx, player, target);
@@ -719,11 +720,7 @@ public class BattleManager {
         // 确认效果成功后提交消耗，避免失败或取消动画时丢失道具。
         player.consumeActionPoints(apCost);
         player.setCurrentMp(Math.max(0, player.getCurrentMp() - mpCost));
-        if (item.getCount() == 1) {
-            InventoryManager.removeItem(bag, item);
-        } else {
-            item.setCount(item.getCount() - 1);
-        }
+        InventoryManager.removeQuantity(bag, slot, item, 1);
         ctx.addLog(LogType.ACTION, "[%s] 使用了 [%s]", player.getName(), item.getName());
         checkDeath(ctx);
         return true;

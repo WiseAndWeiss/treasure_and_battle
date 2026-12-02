@@ -239,6 +239,7 @@ public class BattleSessionTest {
                 Collections.singletonList(makeMonster("enemy", 5, 1)), SurpriseDirection.NONE);
         int ap = player.getCurrentActionPoints();
 
+        assertFalse(manager.submitPlayerItem(session, null, null));
         assertFalse(manager.submitPlayerItem(session, invalid, null));
         assertEquals(60, player.getCurrentHp());
         assertEquals(ap, player.getCurrentActionPoints());

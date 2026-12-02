@@ -373,7 +373,7 @@ public class InventoryManager {
      * @return 是否使用成功
      */
     public static boolean useConsumable(Character ch, List<Item> bag, ConsumableItem item, Context context) {
-        if (item == null || item.getCount() <= 0) return false;
+        if (item == null || !item.isUsableOutBattle() || item.getCount() <= 0) return false;
         int index = bag.indexOf(item);
         return index >= 0 && ConsumableManager.executeOutBattle(ch, item, context)
                 && removeQuantity(bag, index, item, 1);

@@ -2,6 +2,7 @@ package com.example.treasure_and_battle.item;
 
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.manager.item.InventoryManager;
+import com.example.treasure_and_battle.manager.item.ItemManager;
 import com.example.treasure_and_battle.model.common.Rarity;
 import com.example.treasure_and_battle.model.item.Item;
 import com.example.treasure_and_battle.model.item.consumable.ConsumableItem;
@@ -10,6 +11,7 @@ import com.example.treasure_and_battle.model.item.equip.EquipSlot;
 import com.example.treasure_and_battle.model.item.gem.GemItem;
 import com.example.treasure_and_battle.model.item.material.MaterialItem;
 import com.example.treasure_and_battle.model.profession.ProfessionType;
+import com.example.treasure_and_battle.utils.AttributeUtils;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -18,6 +20,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.Assert.*;
@@ -66,6 +69,34 @@ public class InventoryTransactionTest {
         assertFalse(InventoryManager.addItem(bag, existing));
         assertEquals(2, existing.getCount());
         assertNull(bag.get(1));
+    }
+
+    @Test
+    public void manaCrystalRestoresManaAndConsumesItsSlotOutsideCombat() {
+        ConsumableItem crystal = ItemManager.getInstance(RuntimeEnvironment.getApplication())
+                .createConsumable("crystal_mana");
+        assertNotNull(crystal);
+        bag.set(0, crystal);
+        character.setCurrentMp(1);
+
+        assertTrue(InventoryManager.useConsumable(character, bag, crystal, RuntimeEnvironment.getApplication()));
+        assertEquals(AttributeUtils.calculateCharacterAttributes(character).maxMp, character.getCurrentMp());
+        assertNull(bag.get(0));
+        assertFalse(InventoryManager.useConsumable(character, bag, crystal, RuntimeEnvironment.getApplication()));
+    }
+
+    @Test
+    public void invalidLaterEffectDoesNotHealOrConsumeOutsideCombat() {
+        ConsumableItem.Effect heal = new ConsumableItem.Effect(ConsumableItem.EffectType.HEAL_HP);
+        heal.value = 10;
+        ConsumableItem item = new ConsumableItem("invalid", "Invalid", Rarity.COMMON, 5,
+                5, true, true, Arrays.asList(heal, null), "");
+        bag.set(0, item);
+        character.setCurrentHp(4);
+
+        assertFalse(InventoryManager.useConsumable(character, bag, item, RuntimeEnvironment.getApplication()));
+        assertEquals(4, character.getCurrentHp());
+        assertSame(item, bag.get(0));
     }
 
     @Test
