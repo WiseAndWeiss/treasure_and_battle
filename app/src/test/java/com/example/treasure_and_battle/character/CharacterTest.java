@@ -88,8 +88,14 @@ public class CharacterTest {
         character.gainExp(toNext);
         assertEquals(2, character.getLevel());
         assertTrue(character.getCurrentExp() < character.getExpToNextLevel());
-        assertEquals(2, character.getTalentPoints());
+        assertEquals(5, character.getTalentPoints());
         assertEquals(1, character.getSkillPoints());
+        assertEquals(1, character.getAllocatedStrength());
+        assertEquals(1, character.getAllocatedAgility());
+        assertEquals(1, character.getAllocatedIntelligence());
+        assertEquals(1, character.getAllocatedSpirit());
+        assertEquals(1, character.getAllocatedPhysique());
+        assertEquals(1, character.getAllocatedLuck());
     }
 
     @Test
@@ -167,29 +173,31 @@ public class CharacterTest {
     @Test
     public void testAllocateTalentPointWithPoints() {
         character.gainExp(character.getExpToNextLevel());
-        assertTrue(character.getTalentPoints() > 0);
+        int talentPointsBefore = character.getTalentPoints();
+        int strengthBefore = character.getAllocatedStrength();
 
-        int before = character.getTalentPoints();
         assertTrue(character.allocateTalentPoint("STRENGTH"));
-        assertEquals(before - 1, character.getTalentPoints());
-        assertEquals(1, character.getAllocatedStrength());
+        assertEquals(talentPointsBefore - 1, character.getTalentPoints());
+        assertEquals(strengthBefore + 1, character.getAllocatedStrength());
     }
 
     @Test
     public void testAllocateAllSixStats() {
-        character.gainExp(character.getExpToNextLevel() * 50);
-        int pts = character.getTalentPoints();
-        assertTrue("应有足够天赋点", pts >= 6);
+        character.addTalentPoints(6);
 
-        character.allocateTalentPoint("STRENGTH");
-        character.allocateTalentPoint("AGILITY");
-        character.allocateTalentPoint("INTELLIGENCE");
-        character.allocateTalentPoint("SPIRIT");
-        character.allocateTalentPoint("PHYSIQUE");
-        character.allocateTalentPoint("LUCK");
+        assertTrue(character.allocateTalentPoint("STRENGTH"));
+        assertTrue(character.allocateTalentPoint("AGILITY"));
+        assertTrue(character.allocateTalentPoint("INTELLIGENCE"));
+        assertTrue(character.allocateTalentPoint("SPIRIT"));
+        assertTrue(character.allocateTalentPoint("PHYSIQUE"));
+        assertTrue(character.allocateTalentPoint("LUCK"));
 
-        assertEquals(pts - 6, character.getTalentPoints());
+        assertEquals(0, character.getTalentPoints());
         assertEquals(1, character.getAllocatedStrength());
+        assertEquals(1, character.getAllocatedAgility());
+        assertEquals(1, character.getAllocatedIntelligence());
+        assertEquals(1, character.getAllocatedSpirit());
+        assertEquals(1, character.getAllocatedPhysique());
         assertEquals(1, character.getAllocatedLuck());
     }
 
@@ -201,7 +209,7 @@ public class CharacterTest {
 
     @Test
     public void testCaseInsensitiveAllocation() {
-        character.gainExp(character.getExpToNextLevel() * 50);
+        character.addTalentPoints(2);
         assertTrue(character.allocateTalentPoint("strength"));
         assertEquals(1, character.getAllocatedStrength());
 
@@ -211,13 +219,12 @@ public class CharacterTest {
 
     @Test
     public void testResetAllTalentPoints() {
-        character.gainExp(character.getExpToNextLevel() * 2);
-        int ptsBefore = character.getTalentPoints();
-        character.allocateTalentPoint("STRENGTH");
-        character.allocateTalentPoint("AGILITY");
+        character.addTalentPoints(3);
+        assertTrue(character.allocateTalentPoint("STRENGTH"));
+        assertTrue(character.allocateTalentPoint("AGILITY"));
 
         character.resetAllTalentPoints();
-        assertEquals(ptsBefore, character.getTalentPoints());
+        assertEquals(3, character.getTalentPoints());
         assertEquals(0, character.getAllocatedStrength());
         assertEquals(0, character.getAllocatedAgility());
     }
@@ -363,18 +370,19 @@ public class CharacterTest {
 
     @Test
     public void testGeneratePlayerInjectsTalentIntoBaseAttributes() {
-        character.gainExp(character.getExpToNextLevel() * 50);
-        assertTrue("应有足够天赋点", character.getTalentPoints() >= 3);
-
-        character.allocateTalentPoint("STRENGTH");
-        character.allocateTalentPoint("AGILITY");
-        character.allocateTalentPoint("PHYSIQUE");
+        character.gainExp(character.getExpToNextLevel());
+        assertTrue(character.allocateTalentPoint("STRENGTH"));
+        assertTrue(character.allocateTalentPoint("AGILITY"));
+        assertTrue(character.allocateTalentPoint("PHYSIQUE"));
 
         Player player = character.generatePlayer();
         AttributeSet base = player.getBaseAttributes();
-        assertEquals(1, base.strength);
-        assertEquals(1, base.agility);
-        assertEquals(1, base.physique);
+        assertEquals(2, base.strength);
+        assertEquals(2, base.agility);
+        assertEquals(2, base.physique);
+        assertEquals(1, base.intelligence);
+        assertEquals(1, base.spirit);
+        assertEquals(1, base.luck);
     }
 
     @Test

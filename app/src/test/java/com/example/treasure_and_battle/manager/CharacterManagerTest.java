@@ -115,24 +115,15 @@ public class CharacterManagerTest {
 
     @Test
     public void testResetAllTalentPoints_Valid() {
-        // 通过升级获得天赋点
-        testCharacter.gainExp(1000); // 足够升级到更高等级
+        testCharacter.addTalentPoints(4);
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "STRENGTH"));
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "INTELLIGENCE"));
 
-        // 分配一些点
-        characterManager.allocateTalentPoint(testCharacter, "STRENGTH");
-        characterManager.allocateTalentPoint(testCharacter, "INTELLIGENCE");
-
-        int pointsBefore = testCharacter.getTalentPoints();
-        int strengthBefore = testCharacter.getAllocatedStrength();
-        int intelligenceBefore = testCharacter.getAllocatedIntelligence();
-
-        // 重置
         characterManager.resetAllTalentPoints(testCharacter);
 
         assertEquals("力量应重置", 0, testCharacter.getAllocatedStrength());
         assertEquals("智力应重置", 0, testCharacter.getAllocatedIntelligence());
-        assertEquals("天赋点应返回", pointsBefore + strengthBefore + intelligenceBefore,
-                testCharacter.getTalentPoints());
+        assertEquals("天赋点应返回", 4, testCharacter.getTalentPoints());
     }
 
     // ==================== 属性查询测试 ====================
@@ -266,51 +257,32 @@ public class CharacterManagerTest {
 
     @Test
     public void testAllocateTalentPoint_ExhaustAllPoints() {
-        // 通过升级获得天赋点
-        testCharacter.gainExp(1000);
-        int points = testCharacter.getTalentPoints();
+        testCharacter.addTalentPoints(3);
 
-        if (points >= 3) {
-            // 分配所有点
-            boolean r1 = characterManager.allocateTalentPoint(testCharacter, "STRENGTH");
-            boolean r2 = characterManager.allocateTalentPoint(testCharacter, "STRENGTH");
-            boolean r3 = characterManager.allocateTalentPoint(testCharacter, "STRENGTH");
-
-            // 尝试分配第4个点
-            boolean r4 = characterManager.allocateTalentPoint(testCharacter, "STRENGTH");
-
-            assertTrue("第1个点应成功", r1);
-            assertTrue("第2个点应成功", r2);
-            assertTrue("第3个点应成功", r3);
-            assertFalse("第4个点应失败", r4);
-        } else {
-            // 如果点数不足3个，只测试可用点数
-            assertTrue("至少应该有一些天赋点", points > 0);
-        }
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "STRENGTH"));
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "STRENGTH"));
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "STRENGTH"));
+        assertFalse(characterManager.allocateTalentPoint(testCharacter, "STRENGTH"));
+        assertEquals(0, testCharacter.getTalentPoints());
+        assertEquals(3, testCharacter.getAllocatedStrength());
     }
 
     @Test
     public void testAllocateTalentPoints_DifferentAttributes() {
-        // 通过多次升级获得足够的点数
-        for (int i = 0; i < 5; i++) {
-            testCharacter.gainExp(1000);
-        }
+        testCharacter.addTalentPoints(6);
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "STRENGTH"));
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "STRENGTH"));
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "AGILITY"));
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "AGILITY"));
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "INTELLIGENCE"));
+        assertTrue(characterManager.allocateTalentPoint(testCharacter, "LUCK"));
 
-        int points = testCharacter.getTalentPoints();
-        if (points >= 6) {
-            characterManager.allocateTalentPoint(testCharacter, "STRENGTH");
-            characterManager.allocateTalentPoint(testCharacter, "STRENGTH");
-            characterManager.allocateTalentPoint(testCharacter, "AGILITY");
-            characterManager.allocateTalentPoint(testCharacter, "AGILITY");
-            characterManager.allocateTalentPoint(testCharacter, "INTELLIGENCE");
-            characterManager.allocateTalentPoint(testCharacter, "LUCK");
-
-            assertEquals("力量应为2", 2, testCharacter.getAllocatedStrength());
-            assertEquals("敏捷应为2", 2, testCharacter.getAllocatedAgility());
-            assertEquals("智力应为1", 1, testCharacter.getAllocatedIntelligence());
-            assertEquals("精神应为0", 0, testCharacter.getAllocatedSpirit());
-            assertEquals("体质应为0", 0, testCharacter.getAllocatedPhysique());
-            assertEquals("幸运应为1", 1, testCharacter.getAllocatedLuck());
-        }
+        assertEquals(0, testCharacter.getTalentPoints());
+        assertEquals("力量应为2", 2, testCharacter.getAllocatedStrength());
+        assertEquals("敏捷应为2", 2, testCharacter.getAllocatedAgility());
+        assertEquals("智力应为1", 1, testCharacter.getAllocatedIntelligence());
+        assertEquals("精神应为0", 0, testCharacter.getAllocatedSpirit());
+        assertEquals("体质应为0", 0, testCharacter.getAllocatedPhysique());
+        assertEquals("幸运应为1", 1, testCharacter.getAllocatedLuck());
     }
 }
