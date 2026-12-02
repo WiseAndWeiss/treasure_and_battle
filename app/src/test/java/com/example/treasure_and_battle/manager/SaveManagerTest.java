@@ -2,9 +2,21 @@ package com.example.treasure_and_battle.manager;
 
 import android.content.Context;
 
+import com.example.treasure_and_battle.affix.BaseAffix;
+import com.example.treasure_and_battle.affix.EquipAffixFactory;
+import com.example.treasure_and_battle.affix.impl.equip.trigger.EquipTriggerBuffAffixPercentHp;
 import com.example.treasure_and_battle.character.Character;
+import com.example.treasure_and_battle.manager.game.AssetConfigLoader;
 import com.example.treasure_and_battle.manager.game.SaveManager;
+import com.example.treasure_and_battle.model.affix.EquipAffixTemplate;
+import com.example.treasure_and_battle.model.common.Rarity;
+import com.example.treasure_and_battle.model.item.equip.EquipCategory;
+import com.example.treasure_and_battle.model.item.equip.EquipItem;
+import com.example.treasure_and_battle.model.item.equip.EquipSlot;
+import com.example.treasure_and_battle.model.item.material.MaterialItem;
 import com.example.treasure_and_battle.model.profession.ProfessionType;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import org.junit.After;
 import org.junit.Before;
@@ -15,7 +27,13 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.io.File;
+import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.Assert.*;
@@ -191,19 +209,22 @@ public class SaveManagerTest {
 
     @Test
     public void testSaveAndLoadRoundTrip_AllStatsAllocated() {
-        Character original = createTestCharacter("天赋怪", ProfessionType.WARRIOR, 1);
-        original.gainExp(original.getExpToNextLevel() * 30);
-        original.allocateTalentPoint("STRENGTH");
-        original.allocateTalentPoint("AGILITY");
-        original.allocateTalentPoint("INTELLIGENCE");
-        original.allocateTalentPoint("SPIRIT");
-        original.allocateTalentPoint("PHYSIQUE");
-        original.allocateTalentPoint("LUCK");
+        Character original = createTestCharacter("天赋怪", ProfessionType.WARRIOR, 3);
+        assertTrue(original.allocateTalentPoint("STRENGTH"));
+        assertTrue(original.allocateTalentPoint("AGILITY"));
+        assertTrue(original.allocateTalentPoint("INTELLIGENCE"));
+        assertTrue(original.allocateTalentPoint("SPIRIT"));
+        assertTrue(original.allocateTalentPoint("PHYSIQUE"));
+        assertTrue(original.allocateTalentPoint("LUCK"));
         assertTrue(saveManager.saveGame(original, "auto"));
         Character loaded = saveManager.loadGame("auto");
         assertNotNull(loaded);
-        assertEquals(1, loaded.getAllocatedStrength());
-        assertEquals(1, loaded.getAllocatedLuck());
+        assertEquals(3, loaded.getAllocatedStrength());
+        assertEquals(3, loaded.getAllocatedAgility());
+        assertEquals(3, loaded.getAllocatedIntelligence());
+        assertEquals(3, loaded.getAllocatedSpirit());
+        assertEquals(3, loaded.getAllocatedPhysique());
+        assertEquals(3, loaded.getAllocatedLuck());
     }
 
     @Test
@@ -340,5 +361,203 @@ public class SaveManagerTest {
         for (int i = 1; i <= 19; i++) {
             assertNotNull(saveManager.loadFromSlot(i));
         }
+    }
+
+    @Test
+    public void legacySaveWithMissingAffixRegistrationMigratesWithoutLosingData() throws Exception {
+        Path saveFile = slotPath("slot_0", "save.json");
+        byte[] legacy;
+        try (InputStream fixture = getClass().getResourceAsStream("/saves/version-1.json")) {
+            assertNotNull(fixture);
+            legacy = fixture.readAllBytes();
+        }
+        Files.createDirectories(saveFile.getParent());
+        Files.write(saveFile, legacy);
+        Files.writeString(slotPath("slot_0", "meta.json"), "{corrupt legacy metadata");
+
+        SaveManager.SlotMeta meta = saveManager.getSlotMeta(1);
+        assertFalse(meta.isEmpty);
+        assertEquals("旧版勇者", meta.characterName);
+        assertEquals(37, meta.currentExp);
+
+        Character loaded = saveManager.loadFromSlot(1);
+        assertRichLegacyCharacter(loaded);
+        assertEquals(10, saveManager.getPlayTimeSeconds());
+        assertArrayEquals(legacy, Files.readAllBytes(saveFile));
+
+        assertTrue(saveManager.saveToSlot(loaded, 1));
+        JsonObject saved = JsonParser.parseString(Files.readString(saveFile)).getAsJsonObject();
+        assertEquals(2, saved.get("version").getAsInt());
+        JsonObject character = saved.getAsJsonObject("character");
+        assertEquals("material", character.getAsJsonArray("bagItems").get(1)
+                .getAsJsonObject().get("_type").getAsString());
+        assertEquals("equip_apply_buff_percent_hp", character.getAsJsonObject("equippedItems")
+                .getAsJsonObject("CHEST").getAsJsonArray("affixes").get(0)
+                .getAsJsonObject().get("_type").getAsString());
+        assertArrayEquals(legacy, Files.readAllBytes(slotPath("slot_0", "save.json.bak")));
+        assertRichLegacyCharacter(saveManager.loadFromSlot(1));
+    }
+
+    private static void assertRichLegacyCharacter(Character character) {
+        assertNotNull(character);
+        assertEquals("旧版勇者", character.getName());
+        assertEquals(42, character.getGold());
+        assertEquals(125, character.getBagItems().size());
+        assertNull(character.getBagItems().get(0));
+        assertEquals(12, character.getBagItems().get(1).getCount());
+        assertTrue(character.getBagItems().get(1) instanceof MaterialItem);
+        assertNull(character.getBagItems().get(2));
+        EquipItem armor = character.getEquippedItem(EquipSlot.CHEST);
+        assertNotNull(armor);
+        assertEquals("gem_example", armor.getSocketedGems().get(0).getId());
+        assertTrue(armor.getAffixes().get(0) instanceof EquipTriggerBuffAffixPercentHp);
+        assertEquals("有备而来", armor.getAffixes().get(0).getAffixName());
+        assertEquals(1, character.getProfession().getActiveSkillTree().getLearnedSkill("slash").getLevel());
+    }
+
+    @Test
+    public void roundTripsEveryConfiguredEquipmentAffixType() throws Exception {
+        AffixConfig config = AssetConfigLoader.read(context, "configs/equip_affix_config.json",
+                AffixConfig.class, value -> assertFalse(value.affix_templates.isEmpty()));
+        List<BaseAffix> expected = new ArrayList<>();
+        for (EquipAffixTemplate template : config.affix_templates) {
+            EquipCategory[] categories = Arrays.stream(template.getAllowCategories())
+                    .map(EquipCategory::valueOf).toArray(EquipCategory[]::new);
+            EquipAffixTemplate.RarityParam param = template.getRarityParams().get(0);
+            BaseAffix affix = EquipAffixFactory.create(template, Rarity.fromId(param.getRarityId()),
+                    template.getTriggerType(), categories, param.getMinValue(), param);
+            assertNotNull(template.getAffixClass(), affix);
+            expected.add(affix);
+        }
+
+        Character character = createTestCharacter("配置词缀", ProfessionType.WARRIOR, 1);
+        EquipItem equipment = new EquipItem("round_trip", "词缀测试装备", Rarity.COMMON, 5, 1, EquipSlot.CHEST);
+        equipment.setAffixes(expected);
+        character.getBagItems().set(0, equipment);
+        assertTrue(saveManager.saveGame(character, "auto"));
+
+        Character restored = saveManager.loadFromSlot(0);
+        assertNotNull(restored);
+        List<BaseAffix> actual = ((EquipItem) restored.getBagItems().get(0)).getAffixes();
+        assertEquals(expected.size(), actual.size());
+        for (int i = 0; i < expected.size(); i++) {
+            assertEquals(expected.get(i).getAffixId(), actual.get(i).getAffixId());
+            assertEquals(expected.get(i).getClass(), actual.get(i).getClass());
+        }
+    }
+
+    @Test
+    public void restoresPreviousSnapshotWhenLatestIsCorrupt() throws Exception {
+        Character first = createTestCharacter("可恢复", ProfessionType.WARRIOR, 2);
+        Character second = createTestCharacter("后续版本", ProfessionType.MAGE, 1);
+        assertTrue(saveManager.saveGame(first, "auto"));
+        assertTrue(saveManager.saveGame(second, "auto"));
+        Files.writeString(slotPath("auto", "save.json"), "{partial");
+        Files.writeString(slotPath("auto", "save-abandoned.tmp"), "{uncommitted");
+
+        assertEquals("可恢复", saveManager.getSlotMeta(0).characterName);
+        assertEquals("可恢复", saveManager.loadFromSlot(0).getName());
+        assertTrue(saveManager.saveGame(second, "auto"));
+        assertEquals("后续版本", saveManager.loadFromSlot(0).getName());
+
+        Files.delete(slotPath("auto", "save.json"));
+        assertEquals("可恢复", saveManager.loadFromSlot(0).getName());
+    }
+
+    @Test
+    public void failedBackupRotationPreservesCurrentSnapshot() throws Exception {
+        assertTrue(saveManager.saveGame(createTestCharacter("应保留", ProfessionType.WARRIOR, 1), "auto"));
+        Path originalFile = slotPath("auto", "save.json");
+        byte[] original = Files.readAllBytes(originalFile);
+        Path backup = Files.createDirectory(slotPath("auto", "save.json.bak"));
+        Files.writeString(backup.resolve("occupied"), "block atomic replacement");
+
+        assertFalse(saveManager.saveGame(createTestCharacter("写入失败", ProfessionType.MAGE, 1), "auto"));
+        assertArrayEquals(original, Files.readAllBytes(originalFile));
+        assertEquals("应保留", saveManager.loadFromSlot(0).getName());
+        try (java.util.stream.Stream<Path> files = Files.list(originalFile.getParent())) {
+            assertFalse(files.anyMatch(file -> file.getFileName().toString().endsWith(".tmp")));
+        }
+    }
+
+    @Test
+    public void failedEncodingLeavesPreviousSaveUntouched() throws Exception {
+        assertTrue(saveManager.saveGame(createTestCharacter("应保留", ProfessionType.WARRIOR, 1), "auto"));
+        Path originalFile = slotPath("auto", "save.json");
+        byte[] original = Files.readAllBytes(originalFile);
+        Character unsupported = createTestCharacter("未注册的物品", ProfessionType.MAGE, 1);
+        unsupported.getBagItems().set(0, new UnsupportedMaterial());
+
+        assertFalse(saveManager.saveGame(unsupported, "auto"));
+        assertArrayEquals(original, Files.readAllBytes(originalFile));
+        assertEquals("应保留", saveManager.loadFromSlot(0).getName());
+    }
+
+    @Test
+    public void preservesCorruptDataWhenThereIsNoRecoverySnapshot() throws Exception {
+        Path latest = slotPath("auto", "save.json");
+        Files.createDirectories(latest.getParent());
+        Files.writeString(latest, "{partial");
+
+        assertNull(saveManager.loadFromSlot(0));
+        assertTrue(saveManager.getSlotMeta(0).isUnreadable);
+        assertFalse(saveManager.saveGame(createTestCharacter("应拒绝", ProfessionType.WARRIOR, 1), "auto"));
+        assertEquals("{partial", Files.readString(latest));
+    }
+
+    @Test
+    public void preservesAnUnsupportedVersionEvenIfAnOlderBackupExists() throws Exception {
+        Character character = createTestCharacter("已有备份", ProfessionType.WARRIOR, 1);
+        assertTrue(saveManager.saveGame(character, "auto"));
+        assertTrue(saveManager.saveGame(character, "auto"));
+        Path latest = slotPath("auto", "save.json");
+        JsonObject future = JsonParser.parseString(Files.readString(latest)).getAsJsonObject();
+        future.addProperty("version", 99);
+        byte[] futureBytes = future.toString().getBytes(StandardCharsets.UTF_8);
+        Files.write(latest, futureBytes);
+
+        assertNull(saveManager.loadFromSlot(0));
+        assertTrue(saveManager.getSlotMeta(0).isUnreadable);
+        assertFalse(saveManager.isSlotEmpty("auto"));
+        assertFalse(saveManager.saveGame(character, "auto"));
+        assertArrayEquals(futureBytes, Files.readAllBytes(latest));
+    }
+
+    @Test
+    public void invalidSlotIdsCannotWriteOutsideSaveRoot() {
+        Character character = createTestCharacter("保留", ProfessionType.WARRIOR, 1);
+        assertFalse(saveManager.saveGame(character, "../invalid"));
+        assertFalse(saveManager.saveGame(character, "slot_19"));
+        assertNull(saveManager.loadGame(null));
+    }
+
+    @Test
+    public void restoresZeroPlayTimeAfterLoadingAnotherSlot() throws Exception {
+        Character character = createTestCharacter("计时", ProfessionType.WARRIOR, 1);
+        assertTrue(saveManager.saveToSlot(character, 1));
+        assertTrue(saveManager.saveToSlot(character, 2));
+        Path saveFile = slotPath("slot_0", "save.json");
+        JsonObject save = JsonParser.parseString(Files.readString(saveFile)).getAsJsonObject();
+        save.addProperty("playTimeSeconds", 17);
+        Files.writeString(saveFile, save.toString());
+
+        assertNotNull(saveManager.loadFromSlot(1));
+        assertEquals(17, saveManager.getPlayTimeSeconds());
+        assertNotNull(saveManager.loadFromSlot(2));
+        assertEquals(0, saveManager.getPlayTimeSeconds());
+    }
+
+    private static class AffixConfig {
+        List<EquipAffixTemplate> affix_templates;
+    }
+
+    private static class UnsupportedMaterial extends MaterialItem {
+        UnsupportedMaterial() {
+            super("unknown", "unknown", Rarity.COMMON, 5, 10, "test");
+        }
+    }
+
+    private Path slotPath(String slot, String filename) {
+        return context.getFilesDir().toPath().resolve("saves").resolve(slot).resolve(filename);
     }
 }

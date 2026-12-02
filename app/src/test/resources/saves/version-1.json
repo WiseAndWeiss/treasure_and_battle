@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "timestamp": 1730000000000,
+  "playTimeSeconds": 10,
+  "character": {
+    "characterId": 1,
+    "name": "旧版勇者",
+    "professionType": "WARRIOR",
+    "level": 2,
+    "currentExp": 37,
+    "expToNextLevel": 200,
+    "talentPoints": 5,
+    "skillPoints": 0,
+    "gold": 42,
+    "baseMaxHp": 28,
+    "baseMaxMp": 14,
+    "currentHp": 18,
+    "currentMp": 12,
+    "allocatedStrength": 1,
+    "allocatedAgility": 1,
+    "allocatedIntelligence": 1,
+    "allocatedSpirit": 1,
+    "allocatedPhysique": 1,
+    "allocatedLuck": 1,
+    "equippedItems": {
+      "CHEST": {
+        "id": "armor_example",
+        "name": "细甲",
+        "rarity": "RARE",
+        "type": "EQUIPMENT",
+        "count": 1,
+        "maxStack": 1,
+        "baseValue": 120,
+        "level": 2,
+        "slot": "CHEST",
+        "baseAttributes": {},
+        "rawBaseAttributes": {},
+        "finalAttributes": {},
+        "affixes": [
+          {
+            "_type": "EquipTriggerBuffAffixPercentHp",
+            "affixId": 6002,
+            "affixName": "有备而来",
+            "description": "Shield %2$.0f%%",
+            "rarity": "RARE",
+            "triggerType": "ON_BATTLE_START",
+            "allowSlots": [],
+            "allowCategories": [
+              "ARMOR"
+            ],
+            "affixValue": 1.0,
+            "buffTemplateId": 4001,
+            "applyTarget": "SELF",
+            "applyStacks": 20,
+            "damageToStackRatio": 0.0
+          }
+        ],
+        "maxSockets": 3,
+        "socketedGems": [
+          {
+            "id": "gem_example",
+            "name": "宝石",
+            "rarity": "RARE",
+            "type": "GEM",
+            "count": 1,
+            "maxStack": 99,
+            "baseValue": 100,
+            "gemType": "RUBY",
+            "accessoryBonus": {},
+            "weaponBonus": {},
+            "armorBonus": {
+              "maxHp": 5
+            }
+          }
+        ]
+      }
+    },
+    "bagItems": [
+      null,
+      {
+        "_type": "MaterialItem",
+        "id": "slime_gel_common",
+        "name": "凝胶",
+        "rarity": "COMMON",
+        "type": "MATERIAL",
+        "count": 12,
+        "maxStack": 99,
+        "baseValue": 10,
+        "dropFrom": "slime"
+      },
+      null
+    ],
+    "activeSkillTree": {
+      "learnedSkillLevels": {
+        "slash": 1
+      },
+      "usedPoints": 1,
+      "unlockedLayer": 1
+    },
+    "passiveSkillTree": {
+      "learnedSkillLevels": {},
+      "usedPoints": 0,
+      "unlockedLayer": 1
+    },
+    "eventSkillTree": {
+      "learnedSkillLevels": {},
+      "usedPoints": 0,
+      "unlockedLayer": 1
+    }
+  }
+}

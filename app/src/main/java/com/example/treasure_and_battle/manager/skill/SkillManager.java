@@ -1,28 +1,28 @@
 package com.example.treasure_and_battle.manager.skill;
 
 import android.content.Context;
+import android.util.Log;
 
+import com.example.treasure_and_battle.manager.game.AssetConfigLoader;
 import com.example.treasure_and_battle.model.skill.SkillTemplate;
 import com.example.treasure_and_battle.model.skill.SkillTreeTemplate;
 import com.example.treasure_and_battle.skill.Skill;
 import com.example.treasure_and_battle.skill.SkillTree;
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
 
-import java.io.InputStream;
-import java.lang.reflect.Type;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Skill统一管理类
  * 单例模式，负责Skill和SkillTree的加载、生成和管理
  */
 public class SkillManager {
+    private static final String TAG = "SkillManager";
     private static SkillManager instance;
     private Context context;
-    private Gson gson;
 
     // 技能模板库
     private Map<Integer, SkillTemplate> templateMap = new HashMap<>();
@@ -40,7 +40,6 @@ public class SkillManager {
             throw new IllegalArgumentException("Context cannot be null");
         }
         this.context = context;
-        this.gson = new Gson();
         loadSkillTemplates();
         loadSkillTreeTemplates();
     }
@@ -177,22 +176,62 @@ public class SkillManager {
      */
     private void loadSkillTreeTemplates() {
         try {
-            InputStream is = context.getAssets().open("configs/skilltree_config.json");
-            int size = is.available();
-            byte[] buffer = new byte[size];
-            is.read(buffer);
-            is.close();
-            String json = new String(buffer, "UTF-8");
-
-            Type type = new TypeToken<SkillTreeConfigWrapper>() {}.getType();
-            SkillTreeConfigWrapper wrapper = gson.fromJson(json, type);
-
-            for (SkillTreeTemplate template : wrapper.skill_tree_templates) {
+            SkillTreeConfigWrapper config = AssetConfigLoader.read(context, "configs/skilltree_config.json",
+                    SkillTreeConfigWrapper.class, this::validateSkillTrees);
+            for (SkillTreeTemplate template : config.skill_tree_templates) {
                 skillTreeTemplateMap.put(template.getTemplateId(), template);
                 skillTreeIdToTemplateIdMap.put(template.getSkillTreeId(), template.getTemplateId());
             }
-        } catch (Exception e) {
-            e.printStackTrace();
+        } catch (AssetConfigLoader.ConfigException e) {
+            Log.e(TAG, e.getMessage(), e);
+        }
+    }
+
+    /** 树节点必须对应当前技能模板，前置技能也必须位于同一棵树。 */
+    private void validateSkillTrees(SkillTreeConfigWrapper config) {
+        if (config.skill_tree_templates == null || config.skill_tree_templates.isEmpty()) {
+            throw new IllegalArgumentException("Missing or empty skill_tree_templates");
+        }
+        Set<String> treeIds = new HashSet<>();
+        Set<Integer> templateIds = new HashSet<>();
+        for (SkillTreeTemplate template : config.skill_tree_templates) {
+            if (template == null || template.getTemplateId() <= 0
+                    || template.getSkillTreeId() == null || template.getSkillTreeId().trim().isEmpty()
+                    || template.getSkillTreeType() == null || template.getSkillNodes() == null
+                    || template.getMaxLayer() <= 0 || template.getUnlockLayerNeededPoints() == null
+                    || template.getUnlockLayerNeededPoints().size() != template.getMaxLayer()
+                    || template.getUnlockLayerNeededPoints().stream().anyMatch(points -> points == null || points < 0)) {
+                throw new IllegalArgumentException("A skill tree has missing or invalid required fields");
+            }
+            String treeId = template.getSkillTreeId();
+            if (!treeIds.add(treeId) || !templateIds.add(template.getTemplateId())) {
+                throw new IllegalArgumentException("Duplicate skill tree ID: " + treeId);
+            }
+            validateSkillNodes(template);
+        }
+    }
+
+    void validateSkillNodes(SkillTreeTemplate template) {
+        String treeId = template.getSkillTreeId();
+        Set<String> nodes = new HashSet<>();
+        for (SkillTreeTemplate.SkillNode node : template.getSkillNodes()) {
+            if (node == null || node.layer < 0 || node.layer >= template.getMaxLayer()
+                    || node.prerequisiteSkillIds == null || !nodes.add(node.skillId)) {
+                throw new IllegalArgumentException("Invalid or duplicate skill node in tree " + treeId);
+            }
+            SkillTemplate skill = getSkillTemplateBySkillId(node.skillId);
+            if (skill == null || skill.getSkillType() != template.getSkillTreeType()) {
+                throw new IllegalArgumentException("Unknown or incompatible skill " + node.skillId
+                        + " in tree " + treeId);
+            }
+        }
+        for (SkillTreeTemplate.SkillNode node : template.getSkillNodes()) {
+            for (String prerequisite : node.prerequisiteSkillIds) {
+                if (!nodes.contains(prerequisite) || node.skillId.equals(prerequisite)) {
+                    throw new IllegalArgumentException("Invalid prerequisite " + prerequisite
+                            + " for skill " + node.skillId + " in tree " + treeId);
+                }
+            }
         }
     }
 

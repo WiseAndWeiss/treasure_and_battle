@@ -3,19 +3,20 @@ package com.example.treasure_and_battle.manager.character;
 import android.content.Context;
 import android.util.Log;
 
+import com.example.treasure_and_battle.manager.game.AssetConfigLoader;
 import com.example.treasure_and_battle.manager.skill.SkillManager;
 import com.example.treasure_and_battle.model.profession.Profession;
 import com.example.treasure_and_battle.model.profession.ProfessionTemplate;
 import com.example.treasure_and_battle.model.profession.ProfessionType;
+import com.example.treasure_and_battle.model.skill.SkillTreeTemplate;
+import com.example.treasure_and_battle.model.skill.SkillType;
 import com.example.treasure_and_battle.skill.SkillTree;
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
 
-import java.io.InputStream;
-import java.lang.reflect.Type;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.ArrayList;
 
 /**
@@ -27,7 +28,6 @@ public class ProfessionManager {
     private static ProfessionManager instance;
 
     private Context context;
-    private Gson gson;
     private SkillManager skillManager;
 
     // 职业模板库
@@ -40,7 +40,6 @@ public class ProfessionManager {
             throw new IllegalArgumentException("Context cannot be null");
         }
         this.context = context;
-        this.gson = new Gson();
         this.skillManager = SkillManager.getInstance(context);
         loadProfessionTemplates();
     }
@@ -65,31 +64,47 @@ public class ProfessionManager {
      */
     private void loadProfessionTemplates() {
         try {
-            InputStream is = context.getAssets().open("configs/profession_config.json");
-            int size = is.available();
-            byte[] buffer = new byte[size];
-            is.read(buffer);
-            is.close();
-            String json = new String(buffer, "UTF-8");
-
-            Type type = new TypeToken<ProfessionConfigWrapper>() {}.getType();
-            ProfessionConfigWrapper wrapper = gson.fromJson(json, type);
-
-            int autoIncrementTemplateId = 1001; // 自动生成模板ID
-            for (ProfessionTemplate template : wrapper.profession_templates) {
-                // 如果配置文件没有templateId，自动生成
-                if (template.getTemplateId() == 0) {
-                    template.setTemplateId(autoIncrementTemplateId++);
-                }
-
+            ProfessionConfigWrapper config = AssetConfigLoader.read(context, "configs/profession_config.json",
+                    ProfessionConfigWrapper.class, this::validateProfessionTemplates);
+            for (ProfessionTemplate template : config.profession_templates) {
                 professionTemplateMap.put(template.getTemplateId(), template);
                 professionTypeToTemplateIdMap.put(template.getProfessionType(), template.getTemplateId());
-
-                Log.d(TAG, "Loaded profession: " + template.getProfessionName() +
-                    " (" + template.getProfessionType() + ")");
             }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to load profession templates", e);
+        } catch (AssetConfigLoader.ConfigException e) {
+            Log.e(TAG, e.getMessage(), e);
+        }
+    }
+
+    /** 先解析旧版省略的模板 ID，再校验职业及其三类技能树的引用。 */
+    private void validateProfessionTemplates(ProfessionConfigWrapper config) {
+        if (config.profession_templates == null || config.profession_templates.isEmpty()) {
+            throw new IllegalArgumentException("Missing or empty profession_templates");
+        }
+        int nextId = 1001;
+        Set<Integer> templateIds = new HashSet<>();
+        Set<ProfessionType> professions = new HashSet<>();
+        for (ProfessionTemplate template : config.profession_templates) {
+            if (template == null || template.getTemplateId() < 0 || template.getProfessionType() == null
+                    || template.getProfessionName() == null || template.getProfessionName().trim().isEmpty()) {
+                throw new IllegalArgumentException("A profession template is missing a required field");
+            }
+            if (template.getTemplateId() == 0) {
+                template.setTemplateId(nextId++);
+            }
+            if (!templateIds.add(template.getTemplateId()) || !professions.add(template.getProfessionType())) {
+                throw new IllegalArgumentException("Duplicate profession: " + template.getProfessionType());
+            }
+            validateSkillTree(template, template.getActiveSkillTreeTemplates(), SkillType.ACTIVE);
+            validateSkillTree(template, template.getPassiveSkillTreeTemplates(), SkillType.PASSIVE);
+            validateSkillTree(template, template.getEventSkillTreeTemplates(), SkillType.EVENT);
+        }
+    }
+
+    private void validateSkillTree(ProfessionTemplate profession, String treeId, SkillType type) {
+        SkillTreeTemplate tree = skillManager.getSkillTreeTemplateBySkillTreeId(treeId);
+        if (tree == null || tree.getSkillTreeType() != type) {
+            throw new IllegalArgumentException("Invalid " + type + " skill tree " + treeId
+                    + " for profession " + profession.getProfessionType());
         }
     }
 

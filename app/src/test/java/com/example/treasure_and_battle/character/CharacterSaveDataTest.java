@@ -61,7 +61,8 @@ public class CharacterSaveDataTest {
         ch.gainExp(120);
         Character.CharacterData cd = ch.toSaveData().character;
         assertEquals(8888, cd.gold);
-        assertEquals(120, cd.currentExp);
+        assertEquals(2, cd.level);
+        assertEquals(20, cd.currentExp);
     }
 
     @Test
@@ -152,7 +153,8 @@ public class CharacterSaveDataTest {
     @Test
     public void testRoundTrip_AllocatedStats() {
         Character original = new Character(1, "天赋师", ProfessionType.WARRIOR, context);
-        original.gainExp(original.getExpToNextLevel() * 50);
+        original.gainExp(original.getExpToNextLevel());
+        original.gainExp(original.getExpToNextLevel());
         assertTrue("应有足够天赋点", original.getTalentPoints() >= 7);
         assertTrue(original.allocateTalentPoint("STRENGTH"));
         assertTrue(original.allocateTalentPoint("AGILITY"));
@@ -165,12 +167,12 @@ public class CharacterSaveDataTest {
         Character.CharacterData cd = original.toSaveData().character;
         Character restored = Character.fromSaveData(cd, context);
 
-        assertEquals(2, restored.getAllocatedStrength());
-        assertEquals(1, restored.getAllocatedAgility());
-        assertEquals(1, restored.getAllocatedIntelligence());
-        assertEquals(1, restored.getAllocatedSpirit());
-        assertEquals(1, restored.getAllocatedPhysique());
-        assertEquals(1, restored.getAllocatedLuck());
+        assertEquals(4, restored.getAllocatedStrength());
+        assertEquals(3, restored.getAllocatedAgility());
+        assertEquals(3, restored.getAllocatedIntelligence());
+        assertEquals(3, restored.getAllocatedSpirit());
+        assertEquals(3, restored.getAllocatedPhysique());
+        assertEquals(3, restored.getAllocatedLuck());
     }
 
     @Test

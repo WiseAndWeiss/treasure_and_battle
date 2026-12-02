@@ -3,35 +3,30 @@ package com.example.treasure_and_battle.manager.game;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 
 import com.example.treasure_and_battle.character.Character;
-import com.example.treasure_and_battle.manager.affix.AffixTypeAdapterFactory;
-import com.example.treasure_and_battle.manager.item.ItemTypeAdapterFactory;
 import com.example.treasure_and_battle.ui.FloatMsgOverlay;
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 
 import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
+/** Coordinates player save slots, autosave and the active session clock. */
 public class SaveManager {
+    private static final String TAG = "SaveManager";
     private static final String SAVE_DIR = "saves";
     private static final String AUTO_SLOT = "auto";
     private static final int MANUAL_SLOT_COUNT = 19;
-    private static final String SAVE_FILE = "save.json";
-    private static final String META_FILE = "meta.json";
 
     private static SaveManager instance;
     private final Context context;
-    private final Gson gson;
-    private final File saveRoot;
+    private final SaveSlotStore store;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable autoSaveRunnable;
     private Runnable playTimeRunnable;
-    private long playTimeSeconds;
+    private volatile long playTimeSeconds;
     private boolean isTracking;
 
     public static class SlotMeta {
@@ -39,6 +34,7 @@ public class SaveManager {
         public String displayName;
         public boolean isAuto;
         public boolean isEmpty = true;
+        public boolean isUnreadable;
         public String characterName;
         public int level;
         public int currentExp;
@@ -48,9 +44,8 @@ public class SaveManager {
 
     private SaveManager(Context context) {
         this.context = context.getApplicationContext();
-        this.gson = createGson();
-        this.saveRoot = new File(context.getFilesDir(), SAVE_DIR);
-        ensureDirectories();
+        File saveRoot = new File(this.context.getFilesDir(), SAVE_DIR);
+        this.store = new SaveSlotStore(saveRoot.toPath());
     }
 
     public static synchronized SaveManager getInstance(Context context) {
@@ -60,31 +55,12 @@ public class SaveManager {
         return instance;
     }
 
-    private Gson createGson() {
-        return new GsonBuilder()
-                .registerTypeAdapterFactory(new ItemTypeAdapterFactory())
-                .registerTypeAdapterFactory(new AffixTypeAdapterFactory())
-                .create();
-    }
-
-    private void ensureDirectories() {
-        saveRoot.mkdirs();
-        new File(saveRoot, AUTO_SLOT).mkdirs();
+    private static boolean isValidSlot(String slotId) {
+        if (AUTO_SLOT.equals(slotId)) return true;
         for (int i = 0; i < MANUAL_SLOT_COUNT; i++) {
-            new File(saveRoot, "slot_" + i).mkdirs();
+            if (("slot_" + i).equals(slotId)) return true;
         }
-    }
-
-    private File getSlotDir(String slotId) {
-        return new File(saveRoot, slotId);
-    }
-
-    private File getSaveFile(String slotId) {
-        return new File(getSlotDir(slotId), SAVE_FILE);
-    }
-
-    private File getMetaFile(String slotId) {
-        return new File(getSlotDir(slotId), META_FILE);
+        return false;
     }
 
     public List<SlotMeta> getAllSlotMetas() {
@@ -113,54 +89,35 @@ public class SaveManager {
             meta.displayName = "存档" + num;
         }
 
-        File metaFile = getMetaFile(slotId);
-        if (metaFile.exists()) {
-            try (FileReader reader = new FileReader(metaFile)) {
-                SlotMeta saved = gson.fromJson(reader, SlotMeta.class);
-                if (saved != null && !saved.isEmpty) {
-                    meta.characterName = saved.characterName;
-                    meta.level = saved.level;
-                    meta.currentExp = saved.currentExp;
-                    meta.expToNextLevel = saved.expToNextLevel;
-                    meta.timestamp = saved.timestamp;
-                    meta.isEmpty = false;
-                }
-            } catch (Exception e) {
-                e.printStackTrace();
+        try {
+            Character.SaveData saved = store.read(slotId);
+            if (saved != null) {
+                meta.characterName = saved.character.name;
+                meta.level = saved.character.level;
+                meta.currentExp = saved.character.currentExp;
+                meta.expToNextLevel = saved.character.expToNextLevel;
+                meta.timestamp = saved.timestamp;
+                meta.isEmpty = false;
             }
+        } catch (RuntimeException | IOException e) {
+            meta.isEmpty = false;
+            meta.isUnreadable = true;
+            Log.w(TAG, "Cannot list save in " + slotId, e);
         }
         return meta;
     }
 
-    public boolean saveGame(Character character, String slotId) {
-        if (character == null) return false;
+    /** Writes a complete snapshot while retaining the last readable generation. */
+    public synchronized boolean saveGame(Character character, String slotId) {
+        if (character == null || !isValidSlot(slotId)) return false;
         try {
-            Character.SaveData saveData = character.toSaveData();
-            saveData.timestamp = System.currentTimeMillis();
-            saveData.playTimeSeconds = playTimeSeconds;
-
-            File saveFile = getSaveFile(slotId);
-            try (FileWriter writer = new FileWriter(saveFile)) {
-                gson.toJson(saveData, writer);
-            }
-
-            SlotMeta meta = new SlotMeta();
-            meta.slotId = slotId;
-            meta.isEmpty = false;
-            meta.characterName = character.getName();
-            meta.level = character.getLevel();
-            meta.currentExp = character.getCurrentExp();
-            meta.expToNextLevel = character.getExpToNextLevel();
-            meta.timestamp = saveData.timestamp;
-
-            File metaFile = getMetaFile(slotId);
-            try (FileWriter writer = new FileWriter(metaFile)) {
-                gson.toJson(meta, writer);
-            }
-
+            Character.SaveData data = character.toSaveData();
+            data.timestamp = System.currentTimeMillis();
+            data.playTimeSeconds = playTimeSeconds;
+            store.write(slotId, data);
             return true;
-        } catch (Exception e) {
-            e.printStackTrace();
+        } catch (RuntimeException | IOException e) {
+            Log.w(TAG, "Cannot write save in " + slotId, e);
             return false;
         }
     }
@@ -170,21 +127,19 @@ public class SaveManager {
         return saveGame(character, "slot_" + (slotIndex - 1));
     }
 
-    public Character loadGame(String slotId) {
-        File saveFile = getSaveFile(slotId);
-        if (!saveFile.exists()) return null;
-
-        try (FileReader reader = new FileReader(saveFile)) {
-            Character.SaveData saveData = gson.fromJson(reader, Character.SaveData.class);
-            if (saveData == null || saveData.character == null) return null;
-
-            if (saveData.playTimeSeconds > 0) {
-                playTimeSeconds = saveData.playTimeSeconds;
+    /** Loads the latest readable snapshot and restores the clock only after restoring the character. */
+    public synchronized Character loadGame(String slotId) {
+        if (!isValidSlot(slotId)) return null;
+        try {
+            Character.SaveData data = store.read(slotId);
+            if (data == null) return null;
+            Character character = Character.fromSaveData(data.character, context);
+            if (character != null) {
+                playTimeSeconds = Math.max(0, data.playTimeSeconds);
             }
-
-            return Character.fromSaveData(saveData.character, context);
-        } catch (Exception e) {
-            e.printStackTrace();
+            return character;
+        } catch (RuntimeException | IOException e) {
+            Log.w(TAG, "Cannot load save in " + slotId, e);
             return null;
         }
     }
@@ -206,7 +161,7 @@ public class SaveManager {
     }
 
     public boolean isSlotEmpty(String slotId) {
-        return !getSaveFile(slotId).exists();
+        return !isValidSlot(slotId) || loadSlotMeta(slotId).isEmpty;
     }
 
     public boolean autoSave(Character character) {

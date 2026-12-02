@@ -1,57 +1,78 @@
 package com.example.treasure_and_battle.manager.skill;
 
 import android.content.Context;
-import com.example.treasure_and_battle.model.skill.SkillTemplate;
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
+import android.util.Log;
 
-import java.io.InputStream;
-import java.lang.reflect.Type;
+import com.example.treasure_and_battle.manager.game.AssetConfigLoader;
+import com.example.treasure_and_battle.model.skill.SkillTemplate;
+import com.example.treasure_and_battle.skill.Skill;
+
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
-/**
- * 技能数据加载工具 (SkillDataLoader)
- * 负责从 JSON 文件读取技能模板列表，构建 templateId→Template 和 skillId→templateId 的索引。
- *
- * SkillManager 和 MonsterSkillManager 曾各自内嵌 60+ 行重复加载代码，
- * 现统一由此工具类处理，消除了代码重复。
- */
-public class SkillDataLoader {
+/** 读取玩家和怪物的技能模板，在更新索引前校验标识、类型和技能实现。 */
+public final class SkillDataLoader {
+    private static final String TAG = "SkillDataLoader";
+
+    private SkillDataLoader() {}
 
     public static Map<Integer, SkillTemplate> loadTemplates(Context context, String assetFileName) {
-        Map<Integer, SkillTemplate> templateMap = new HashMap<>();
-        Map<String, Integer> skillIdToTemplateIdMap = new HashMap<>();
-        loadInto(context, assetFileName, templateMap, skillIdToTemplateIdMap);
-        return templateMap;
+        Map<Integer, SkillTemplate> templates = new HashMap<>();
+        loadInto(context, assetFileName, templates, new HashMap<>());
+        return templates;
     }
 
+    /** 加载失败时保留两个索引原有的内容和对应关系。 */
     public static void loadInto(Context context, String assetFileName,
-                                 Map<Integer, SkillTemplate> templateMap,
-                                 Map<String, Integer> skillIdToTemplateIdMap) {
+                                Map<Integer, SkillTemplate> templateMap,
+                                Map<String, Integer> skillIdToTemplateIdMap) {
         try {
-            InputStream is = context.getAssets().open(assetFileName);
-            int size = is.available();
-            byte[] buffer = new byte[size];
-            is.read(buffer);
-            is.close();
-            String json = new String(buffer, "UTF-8");
-
-            Type type = new TypeToken<SkillConfigWrapper>() {}.getType();
-            SkillConfigWrapper wrapper = new Gson().fromJson(json, type);
-            if (wrapper == null || wrapper.skill_templates == null) return;
-
-            for (SkillTemplate template : wrapper.skill_templates) {
+            SkillConfigWrapper config = AssetConfigLoader.read(context, assetFileName,
+                    SkillConfigWrapper.class, value -> validateTemplates(value.skill_templates));
+            for (SkillTemplate template : config.skill_templates) {
                 templateMap.put(template.getTemplateId(), template);
                 skillIdToTemplateIdMap.put(template.getSkillId(), template.getTemplateId());
             }
-        } catch (Exception e) {
-            e.printStackTrace();
+        } catch (AssetConfigLoader.ConfigException e) {
+            Log.e(TAG, e.getMessage(), e);
         }
     }
 
-    /** 通用 JSON 包装类 —— SkillManager 和 MonsterSkillManager 的 JSON 结构一致 */
+    static void validateTemplates(List<SkillTemplate> templates) {
+        if (templates == null || templates.isEmpty()) {
+            throw new IllegalArgumentException("Missing or empty skill_templates");
+        }
+        Set<Integer> templateIds = new HashSet<>();
+        Set<String> skillIds = new HashSet<>();
+        for (SkillTemplate template : templates) {
+            if (template == null || template.getTemplateId() <= 0
+                    || template.getSkillId() == null || template.getSkillId().trim().isEmpty()
+                    || template.getMaxLevel() <= 0 || template.getSkillType() == null
+                    || template.getSkillClassName() == null) {
+                throw new IllegalArgumentException("A skill template is missing a required field");
+            }
+            if (!templateIds.add(template.getTemplateId()) || !skillIds.add(template.getSkillId())) {
+                throw new IllegalArgumentException("Duplicate skill ID: " + template.getSkillId()
+                        + " (" + template.getTemplateId() + ")");
+            }
+            validateImplementation(template);
+        }
+    }
+
+    private static void validateImplementation(SkillTemplate template) {
+        String className = template.getSkillClassName();
+        try {
+            Class.forName(className, false, Skill.class.getClassLoader())
+                    .asSubclass(Skill.class).getConstructor(SkillTemplate.class);
+        } catch (ReflectiveOperationException | ClassCastException e) {
+            throw new IllegalArgumentException("Invalid implementation for skill "
+                    + template.getSkillId() + ": " + className, e);
+        }
+    }
+
     private static class SkillConfigWrapper {
         List<SkillTemplate> skill_templates;
     }

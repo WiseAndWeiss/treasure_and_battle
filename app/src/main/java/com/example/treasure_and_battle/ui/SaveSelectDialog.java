@@ -52,6 +52,10 @@ public final class SaveSelectDialog {
                 .create();
 
         SaveSlotAdapter adapter = new SaveSlotAdapter(metas, mode, meta -> {
+            if (meta.isUnreadable) {
+                FloatMsgOverlay.showFloatMsg(context, "无法读取此存档，原文件已保留");
+                return;
+            }
             if (meta.isEmpty) {
                 if (mode == MODE_SAVE && !meta.isAuto) {
                     showConfirmDialog(context, dialog, meta, mode, sm, listener);
@@ -112,7 +116,9 @@ public final class SaveSelectDialog {
 
             if (mode == MODE_LOAD) {
                 Character ch = sm.loadGame(meta.slotId);
-                if (ch != null && listener != null) {
+                if (ch == null) {
+                    FloatMsgOverlay.showFloatMsg(context, "读档失败");
+                } else if (listener != null) {
                     listener.onLoadSave(ch);
                 }
             } else {
@@ -167,8 +173,8 @@ public final class SaveSelectDialog {
             SaveManager.SlotMeta meta = metas.get(position);
             holder.tvName.setText(meta.displayName);
 
-            if (meta.isEmpty) {
-                holder.tvLevel.setText("（空）");
+            if (meta.isEmpty || meta.isUnreadable) {
+                holder.tvLevel.setText(meta.isUnreadable ? "（无法读取）" : "（空）");
                 holder.tvExp.setText("");
                 holder.tvTime.setText("");
                 holder.tvName.setTextColor(0xFF888888);
