@@ -426,6 +426,10 @@ public class BattleSessionTest {
         Player player = makePlayer();
         Monster enemy = MonsterManager.getInstance(context).createMonsterWithoutAffixes(3001);
         initAttributes(enemy, 80, 2, 200, 15);
+        enemy.setIntentPool(Arrays.asList(
+                new ActionIntent("Attack", "", ActionIntent.IntentType.ATTACK, 1, 0, 1.0, 1),
+                new ActionIntent("Throw Sand", "", ActionIntent.IntentType.SKILL, 1, 0, 1.0,
+                        1, 1, -1f, -1f, "monster_throw_sand")));
         BattleContext session = manager.bootstrapBattleForUi(
                 player, Collections.singletonList(enemy), SurpriseDirection.NONE, false);
         List<RevealedIntent> intents = session.monsterRevealedIntents.get(enemy.getBattleKey());
@@ -447,9 +451,10 @@ public class BattleSessionTest {
     public void twoNormalEncountersUseFreshCooldownAndReviveState() {
         Character mage = new Character(23, "mage", ProfessionType.MAGE, context);
         SkillTree passive = mage.getProfession().getPassiveSkillTree();
-        for (String id : Arrays.asList("purify", "tough_guard", "glow_protect", "purify", "purify", "revive_once")) {
-            assertTrue(id, passive.levelUpSkill(id));
-        }
+        assertTrue(passive.levelUpSkill("tough_guard"));
+        for (int rank = 1; rank <= 4; rank++) assertTrue(passive.levelUpSkill("purify"));
+        for (int rank = 1; rank <= 5; rank++) assertTrue(passive.levelUpSkill("glow_protect"));
+        assertTrue(passive.levelUpSkill("revive_once"));
         SkillTree active = mage.getProfession().getActiveSkillTree();
         assertTrue(active.levelUpSkill("regulate_breath"));
         Skill learnedRevive = passive.getLearnedSkill("revive_once");

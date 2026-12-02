@@ -33,6 +33,7 @@ import com.example.treasure_and_battle.manager.item.TradeService;
 import com.example.treasure_and_battle.manager.item.TradeService.Offer;
 import com.example.treasure_and_battle.model.common.Rarity;
 import com.example.treasure_and_battle.model.item.Item;
+import com.example.treasure_and_battle.model.item.equip.EquipItem;
 import com.example.treasure_and_battle.model.item.ItemType;
 import com.example.treasure_and_battle.model.merchant.MerchantConfig;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -55,7 +56,7 @@ public class TradeFragment extends Fragment {
     @Nullable
     private RecyclerView rvMerchant;
     private int merchantSquareSizePx;
-    private boolean merchantGridReady;
+    private ViewTreeObserver.OnPreDrawListener merchantPreDraw;
     @Nullable
     private MerchantAdapter merchantAdapter;
 
@@ -63,6 +64,7 @@ public class TradeFragment extends Fragment {
     private List<Offer> listings = Collections.emptyList();
     private MerchantConfig.Type merchantType;
     private Character demoCharacter;
+    private Bundle bagViewState;
 
     @NonNull
     Character tradeCharacter() {
@@ -76,6 +78,7 @@ public class TradeFragment extends Fragment {
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) bagViewState = savedInstanceState.getBundle(BAG_VIEW_STATE);
         Bundle args = getArguments();
         demoCharacter = DeveloperOptions.characterForDemo(requireContext(), args);
         String type = args == null ? null : args.getString("merchant_type");
@@ -106,7 +109,8 @@ public class TradeFragment extends Fragment {
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putString(STOCK_SNAPSHOT, merchantSession.snapshot());
-        if (tradeBagBottom != null) outState.putBundle(BAG_VIEW_STATE, tradeBagBottom.saveViewState());
+        Bundle viewState = tradeBagBottom == null ? bagViewState : tradeBagBottom.saveViewState();
+        if (viewState != null) outState.putBundle(BAG_VIEW_STATE, viewState);
     }
 
     @Nullable
@@ -131,9 +135,7 @@ public class TradeFragment extends Fragment {
             tradeBagBottom.setCanSell(MerchantConfig.canSell(merchantType));
         }
 
-        if (savedInstanceState != null) {
-            tradeBagBottom.restoreViewState(savedInstanceState.getBundle(BAG_VIEW_STATE));
-        }
+        tradeBagBottom.restoreViewState(bagViewState);
 
         rvMerchant = view.findViewById(R.id.rv_merchant);
         rvMerchant.setVisibility(View.INVISIBLE);
@@ -156,12 +158,15 @@ public class TradeFragment extends Fragment {
 
     @Override
     public void onDestroyView() {
-        if (tradeBagBottom != null) tradeBagBottom.dispose();
+        if (tradeBagBottom != null) {
+            bagViewState = tradeBagBottom.saveViewState();
+            tradeBagBottom.dispose();
+        }
         tradeBagBottom = null;
+        removeMerchantPreDraw();
         if (rvMerchant != null) rvMerchant.setAdapter(null);
         rvMerchant = null;
         merchantAdapter = null;
-        merchantGridReady = false;
         tvGold = null;
         super.onDestroyView();
     }
@@ -189,21 +194,21 @@ public class TradeFragment extends Fragment {
         if (rvMerchant == null) {
             return;
         }
-        rvMerchant.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-            @Override
-            public boolean onPreDraw() {
-                if (!applyMerchantGridCellSizeIfReady()) {
-                    return true;
-                }
-                if (!merchantGridReady) {
-                    merchantGridReady = true;
-                    rvMerchant.getViewTreeObserver().removeOnPreDrawListener(this);
-                    rvMerchant.requestLayout();
-                    return false;
-                }
-                return true;
-            }
-        });
+        merchantPreDraw = () -> {
+            if (!applyMerchantGridCellSizeIfReady()) return true;
+            removeMerchantPreDraw();
+            rvMerchant.requestLayout();
+            return false;
+        };
+        rvMerchant.getViewTreeObserver().addOnPreDrawListener(merchantPreDraw);
+    }
+
+    private void removeMerchantPreDraw() {
+        if (rvMerchant != null && merchantPreDraw != null) {
+            ViewTreeObserver observer = rvMerchant.getViewTreeObserver();
+            if (observer.isAlive()) observer.removeOnPreDrawListener(merchantPreDraw);
+        }
+        merchantPreDraw = null;
     }
 
     private boolean applyMerchantGridCellSizeIfReady() {

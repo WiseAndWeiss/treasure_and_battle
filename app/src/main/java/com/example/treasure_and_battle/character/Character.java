@@ -10,6 +10,7 @@ import com.example.treasure_and_battle.model.item.Item;
 import com.example.treasure_and_battle.model.profession.Profession;
 import com.example.treasure_and_battle.manager.character.ProfessionManager;
 import com.example.treasure_and_battle.manager.item.InventoryManager;
+import com.example.treasure_and_battle.manager.skill.SkillManager;
 import com.example.treasure_and_battle.model.profession.ProfessionType;
 import com.example.treasure_and_battle.skill.Skill;
 import com.example.treasure_and_battle.skill.SkillTree;
