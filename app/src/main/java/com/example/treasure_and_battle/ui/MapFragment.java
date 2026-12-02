@@ -462,7 +462,7 @@ public class MapFragment extends Fragment {
 
     private void runEventTick() {
         mMainHandler.removeCallbacks(eventTick);
-        if (!mapActive || mEventManager.currentPosition() == null) return;
+        if (!mapActive || !eventSchedule.hasCurrentFix()) return;
 
         int removed = mEventManager.removeExpiredEvents();
         int generated = 0;
@@ -557,9 +557,8 @@ public class MapFragment extends Fragment {
         if (isFirstLocate) {
             isFirstLocate = false;
             mAMap.animateCamera(CameraUpdateFactory.newLatLngZoom(latLng, 18f));
-            eventSchedule.startAfter(1000);
-            runEventTick();
         }
+        if (eventSchedule.acceptLocationFix(1000)) runEventTick();
 
         if (mBattleEventPopup == null && !isPopupShowing && !isDebugPopupShowing
                 && !mIsProcessingNeutral && !mIsPlayingCircleAnim) {
@@ -588,7 +587,7 @@ public class MapFragment extends Fragment {
             GeoPoint tapped = new GeoPoint(latLng.latitude, latLng.longitude);
             for (MapEvent event : mEventManager.getEvents()) {
                 if (tapped.distanceTo(event.position()) <= event.definition().getRadius()) {
-                    if (mEventManager.inTriggerRange(event)) {
+                    if (eventSchedule.hasCurrentFix() && mEventManager.inTriggerRange(event)) {
                         playCircleAnimation(event);
                     } else {
                         showEventPopup(event);
@@ -939,10 +938,6 @@ public class MapFragment extends Fragment {
         refreshDebugButton();
         if (hasLocationPermission()) {
             startLocation();
-            if (mEventManager.currentPosition() != null) {
-                eventSchedule.startAfter(1000);
-                runEventTick();
-            }
         } else if (!locationRequested) {
             locationRequested = true;
             locationPermissions.launch(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
@@ -953,6 +948,10 @@ public class MapFragment extends Fragment {
     private void resetEventsAndTimers() {
         applyRateSettings();
         mEventManager.clearAllEvents();
+        if (!eventSchedule.hasCurrentFix()) {
+            eventSchedule.resetAfter(0);
+            return;
+        }
         int count = mEventManager.generateRandomEvents();
         if (mapActive) refreshEventIcons();
         if (count > 0) showFloatMsg("速率已切换，生成事件：" + count);

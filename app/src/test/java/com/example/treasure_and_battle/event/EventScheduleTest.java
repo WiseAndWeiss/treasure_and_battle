@@ -15,9 +15,9 @@ public class EventScheduleTest {
         assertEquals(-1, schedule.remainingMs());
         schedule.setVisible(true);
         assertFalse(schedule.takeDueBatch(10000));
-        schedule.startAfter(1000);
+        assertTrue(schedule.acceptLocationFix(1000));
         now.addAndGet(400);
-        schedule.startAfter(1000);
+        assertFalse(schedule.acceptLocationFix(1000));
         assertEquals(600, schedule.remainingMs());
         assertFalse(schedule.takeDueBatch(10000));
     }
@@ -25,12 +25,15 @@ public class EventScheduleTest {
     @Test
     public void visibilityPausesExecutionAndResumeRunsOnlyOneOverdueBatch() {
         schedule.setVisible(true);
-        schedule.startAfter(1000);
+        assertTrue(schedule.acceptLocationFix(1000));
         schedule.setVisible(false);
         now.addAndGet(20000);
+        assertFalse(schedule.acceptLocationFix(1000));
         assertFalse(schedule.takeDueBatch(10000));
         assertEquals(0, schedule.remainingMs());
         schedule.setVisible(true);
+        assertFalse(schedule.takeDueBatch(10000));
+        assertTrue(schedule.acceptLocationFix(1000));
         assertTrue(schedule.takeDueBatch(10000));
         assertFalse(schedule.takeDueBatch(10000));
         assertEquals(10000, schedule.remainingMs());
@@ -39,7 +42,7 @@ public class EventScheduleTest {
     @Test
     public void changingRatePlacesTheNextBatchOneFullIntervalAway() {
         schedule.setVisible(true);
-        schedule.startAfter(1000);
+        schedule.acceptLocationFix(1000);
         now.addAndGet(1000);
         schedule.resetAfter(60000);
         assertFalse(schedule.takeDueBatch(60000));
@@ -50,11 +53,13 @@ public class EventScheduleTest {
 
     @Test
     public void recreationRestoresTheOriginalDeadline() {
-        schedule.startAfter(1000);
+        schedule.setVisible(true);
+        schedule.acceptLocationFix(1000);
         now.addAndGet(800);
         EventSchedule recreated = new EventSchedule(now::get);
         recreated.restoreDeadline(schedule.deadline());
         recreated.setVisible(true);
+        assertTrue(recreated.acceptLocationFix(1000));
         assertEquals(200, recreated.remainingMs());
         now.addAndGet(200);
         assertTrue(recreated.takeDueBatch(10000));

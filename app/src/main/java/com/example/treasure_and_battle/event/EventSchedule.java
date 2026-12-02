@@ -9,17 +9,23 @@ public final class EventSchedule {
     private final LongSupplier clock;
     private long deadline = UNSET;
     private boolean visible;
+    private boolean hasCurrentFix;
 
     public EventSchedule(LongSupplier clock) {
         this.clock = clock;
     }
 
     public void setVisible(boolean visible) {
+        if (this.visible != visible) hasCurrentFix = false;
         this.visible = visible;
     }
 
-    public void startAfter(long delayMs) {
-        if (deadline == UNSET) resetAfter(delayMs);
+    /** The first fix for a visible map resumes its schedule without rebasing an existing deadline. */
+    public boolean acceptLocationFix(long initialDelayMs) {
+        if (!visible || hasCurrentFix) return false;
+        hasCurrentFix = true;
+        if (deadline == UNSET) resetAfter(initialDelayMs);
+        return true;
     }
 
     public void resetAfter(long delayMs) {
@@ -31,9 +37,13 @@ public final class EventSchedule {
     }
 
     public boolean takeDueBatch(long intervalMs) {
-        if (!visible || remainingMs() != 0) return false;
+        if (!hasCurrentFix || remainingMs() != 0) return false;
         resetAfter(intervalMs);
         return true;
+    }
+
+    public boolean hasCurrentFix() {
+        return hasCurrentFix;
     }
 
     public long deadline() {

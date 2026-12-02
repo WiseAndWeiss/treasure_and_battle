@@ -5,6 +5,7 @@ import android.content.Context;
 import androidx.annotation.NonNull;
 
 import com.example.treasure_and_battle.character.Character;
+import com.example.treasure_and_battle.manager.game.SaveManager;
 import com.example.treasure_and_battle.model.profession.ProfessionType;
 
 public final class PlayerCharacterHolder {
@@ -16,6 +17,10 @@ public final class PlayerCharacterHolder {
     @androidx.annotation.Nullable
     public static synchronized Character get(@NonNull Context context) {
         return instance;
+    }
+
+    static synchronized void restoreAutoSaveIfAbsent(@NonNull Context context) {
+        if (instance == null) instance = SaveManager.getInstance(context).loadGame("auto");
     }
 
     @NonNull

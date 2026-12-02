@@ -14,21 +14,22 @@ import com.example.treasure_and_battle.R;
 import com.example.treasure_and_battle.TreasureApp;
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.manager.game.GameManager;
-import com.example.treasure_and_battle.manager.game.SaveManager;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 
 public class MainActivity extends AppCompatActivity {
+    private static final String ACTIVE_TAB = "active_tab";
 
     private MapFragment mapFragment;
     private BagFragment bagFragment;
     private SkillFragment skillFragment;
     private SettingsFragment settingsFragment;
     private Fragment activeFragment;
-    private boolean isFirstResume = true;
     private boolean hasShownKeyWarning = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Restored fragments may request the player during super.onCreate.
+        PlayerCharacterHolder.restoreAutoSaveIfAbsent(this);
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
@@ -60,10 +61,14 @@ public class MainActivity extends AppCompatActivity {
             bagFragment = (BagFragment) fm.findFragmentByTag("2");
             skillFragment = (SkillFragment) fm.findFragmentByTag("3");
             settingsFragment = (SettingsFragment) fm.findFragmentByTag("4");
-            activeFragment = mapFragment;
-            if (!bagFragment.isHidden()) activeFragment = bagFragment;
-            if (!skillFragment.isHidden()) activeFragment = skillFragment;
-            if (!settingsFragment.isHidden()) activeFragment = settingsFragment;
+            String savedTab = savedInstanceState.getString(ACTIVE_TAB);
+            activeFragment = savedTab == null ? null : fm.findFragmentByTag(savedTab);
+            if (activeFragment == null) {
+                activeFragment = mapFragment;
+                if (!bagFragment.isHidden()) activeFragment = bagFragment;
+                if (!skillFragment.isHidden()) activeFragment = skillFragment;
+                if (!settingsFragment.isHidden()) activeFragment = settingsFragment;
+            }
         }
 
         bottomNav.setOnItemSelectedListener(item -> {
@@ -102,17 +107,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        if (activeFragment != null) outState.putString(ACTIVE_TAB, activeFragment.getTag());
+        super.onSaveInstanceState(outState);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
-        if (isFirstResume) {
-            isFirstResume = false;
-            if (PlayerCharacterHolder.get(this) == null) {
-                Character restored = SaveManager.getInstance(this).loadGame("auto");
-                if (restored != null) {
-                    PlayerCharacterHolder.restoreFrom(restored);
-                }
-            }
-        }
         Character holderChar = PlayerCharacterHolder.getOrCreate(this);
         if (GameManager.getInstance(this).getCurrentCharacter() != holderChar) {
             GameManager.getInstance(this).startGame(holderChar);

@@ -106,7 +106,7 @@ public class MainActivityNewGameTest {
     // ====================== MainActivity onResume 逻辑 ======================
 
     @Test
-    public void testOnResume_NoExistingCharacter_LoadsAutoSave() {
+    public void initializerRestoresAutoSaveBeforeTheFirstFragmentGetsTheCharacter() {
         cleanSavesDir();
 
         Character saved = new Character(1, "存档角色", ProfessionType.WARRIOR, context.getApplicationContext());
@@ -115,14 +115,15 @@ public class MainActivityNewGameTest {
 
         PlayerCharacterHolder.clear();
 
-        Character restored = SaveManager.getInstance(context).loadGame("auto");
+        PlayerCharacterHolder.restoreAutoSaveIfAbsent(context);
+        Character restored = PlayerCharacterHolder.getOrCreate(context);
         assertNotNull(restored);
         assertEquals("存档角色", restored.getName());
         assertEquals(500, restored.getGold());
     }
 
     @Test
-    public void testOnResume_HasExistingCharacter_DoesNotOverwrite() {
+    public void initializerKeepsAnExplicitlySelectedCharacter() {
         cleanSavesDir();
 
         Character saved = new Character(1, "旧存档", ProfessionType.WARRIOR, context.getApplicationContext());
@@ -133,6 +134,8 @@ public class MainActivityNewGameTest {
         newGame.addGold(100);
         PlayerCharacterHolder.restoreFrom(newGame);
 
+        PlayerCharacterHolder.restoreAutoSaveIfAbsent(context);
+        assertSame(newGame, PlayerCharacterHolder.get(context));
         assertNotNull(PlayerCharacterHolder.get(context));
         assertEquals("新角色", PlayerCharacterHolder.get(context).getName());
         assertEquals(ProfessionType.MAGE, PlayerCharacterHolder.get(context).getProfessionType());
@@ -140,10 +143,11 @@ public class MainActivityNewGameTest {
     }
 
     @Test
-    public void testOnResume_NoCharacterAndNoAutoSave_UsesGetOrCreate() {
+    public void initializerAllowsDefaultCharacterWhenTheAutoSlotIsEmpty() {
         cleanSavesDir();
         PlayerCharacterHolder.clear();
 
+        PlayerCharacterHolder.restoreAutoSaveIfAbsent(context);
         Character ch = PlayerCharacterHolder.getOrCreate(context);
         assertNotNull(ch);
         assertEquals("冒险者", ch.getName());

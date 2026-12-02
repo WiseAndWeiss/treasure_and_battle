@@ -6,13 +6,11 @@ import android.util.Log;
 
 import com.example.treasure_and_battle.event.EventRules;
 import com.example.treasure_and_battle.manager.battle.MonsterManager;
+import com.example.treasure_and_battle.manager.game.AssetConfigLoader;
 import com.example.treasure_and_battle.model.event.EventConfig;
 import com.example.treasure_and_battle.model.event.EventType;
 import com.example.treasure_and_battle.model.event.GeoPoint;
-import com.google.gson.Gson;
 
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -101,17 +99,16 @@ public final class EventManager {
     }
 
     private static EventConfig loadConfig(Context context) {
-        try (InputStreamReader reader = new InputStreamReader(context.getAssets().open(CONFIG_PATH),
-                StandardCharsets.UTF_8)) {
-            EventConfig loaded = new Gson().fromJson(reader, EventConfig.class);
-            validate(loaded);
-            for (EventConfig.EventItem event : loaded.getEvents()) {
-                event.getStrokeColorInt();
-                event.getFillColorInt();
-            }
-            return loaded;
-        } catch (Exception invalid) {
-            Log.e(TAG, "Invalid " + CONFIG_PATH + "; using fallback events", invalid);
+        try {
+            return AssetConfigLoader.read(context, CONFIG_PATH, EventConfig.class, loaded -> {
+                validate(loaded);
+                for (EventConfig.EventItem event : loaded.getEvents()) {
+                    event.getStrokeColorInt();
+                    event.getFillColorInt();
+                }
+            });
+        } catch (AssetConfigLoader.ConfigException invalid) {
+            Log.e(TAG, "Using fallback events: " + invalid.getMessage(), invalid);
             return defaultConfig();
         }
     }
