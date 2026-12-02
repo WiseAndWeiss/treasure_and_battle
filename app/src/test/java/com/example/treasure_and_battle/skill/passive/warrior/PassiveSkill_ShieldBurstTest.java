@@ -2,305 +2,136 @@ package com.example.treasure_and_battle.skill.passive.warrior;
 
 import com.example.treasure_and_battle.battle.log.LogType;
 import com.example.treasure_and_battle.buff.impl.defensive.ShieldBuff;
-import com.example.treasure_and_battle.skill.passive.PassiveSkill;
+import com.example.treasure_and_battle.manager.battle.MonsterManager;
+import com.example.treasure_and_battle.model.buff.BuffType;
+import com.example.treasure_and_battle.model.entity.BattleEntity;
+import com.example.treasure_and_battle.model.entity.Monster;
 import com.example.treasure_and_battle.skill.passive.PassiveSkillTestBase;
 
 import org.junit.Test;
 
 import static org.junit.Assert.*;
 
-/**
- * 碎盾冲击技能测试
- * 技能效果：当护盾被敌人攻击打破时，对全场所有敌人造成一次x%自身防御力的伤害
- */
+/** Covers shield-break damage, its formation limits and its configured rank scaling. */
 public class PassiveSkill_ShieldBurstTest extends PassiveSkillTestBase {
 
-    /**
-     * 测试护盾破碎触发AOE反击
-     */
     @Test
     public void testShieldBreakTriggersAOEDamage() {
-        // Given
-        PassiveSkill shieldBurst = createPassiveSkill("shield_burst", 1); // 20%防御力
-        testPlayer.addPassiveSkill(shieldBurst);
+        testPlayer.addPassiveSkill(createPassiveSkill("shield_burst", 1));
+        Monster secondMonster = addMonster();
+        int firstHp = testMonster.getCurrentHp();
+        int secondHp = secondMonster.getCurrentHp();
 
-        int playerDef = testPlayer.getFinalAttributes().physicalDef;
-        int expectedAoeDamage = (int) (playerDef * 0.2);
-        int monsterMaxHp = testMonster.getBaseAttributes().maxHp;
-        testMonster.setCurrentHp(monsterMaxHp);
+        ShieldBuff shield = addShield(testPlayer, 10);
+        strikePlayer(150);
 
-        // 添加护盾
-        ShieldBuff shieldBuff = new ShieldBuff(
-            "test_shield",
-            "测试护盾",
-            "吸收%d点伤害",
-            com.example.treasure_and_battle.model.buff.BuffType.BUFF,
-            false,
-            -1,
-            10,
-            false,
-            1.0f
-        );
-        testPlayer.getActiveBuffList().add(shieldBuff);
-        testPlayer.markAttributeCacheDirty();
-
-        // When - 击碎护盾
-        testPlayer.setCurrentHp(200);
-        // 提高怪物攻击力以确保护盾被击碎（需要击穿50防御 + 10护盾）
-        testMonster.getBaseAttributes().physicalAtk = 150;
-        testMonster.markAttributeCacheDirty();
-
-        battleManager.dealPhysicalDamage(testMonster, testPlayer, 150, battleContext);
-
-        // Then - 验证AOE伤害
-        int actualDamage = monsterMaxHp - testMonster.getCurrentHp();
-        assertEquals("应该受到AOE伤害", expectedAoeDamage, actualDamage);
-
-        // 验证日志
-        assertLogExists(LogType.ACTION);
-        assertLogContains(LogType.ACTION, "【碎盾冲击】");
-        assertLogContains(LogType.ACTION, "护盾被击碎");
-
-        System.out.println("防御力: " + playerDef);
-        System.out.println("预期AOE伤害: " + expectedAoeDamage);
-        System.out.println("实际伤害: " + actualDamage);
-
-        printBattleLogs();
+        assertEquals(0, shield.getStackCount());
+        assertEquals("主目标受到50防御力的40%", firstHp - 20, testMonster.getCurrentHp());
+        assertEquals("另一名敌人受到同等范围伤害", secondHp - 20, secondMonster.getCurrentHp());
+        assertLogContains(LogType.ACTION, "对 2 个敌人发动反击");
     }
 
-    /**
-     * 测试无护盾时不触发
-     */
     @Test
     public void testNoTriggerWithoutShield() {
-        // Given
-        PassiveSkill shieldBurst = createPassiveSkill("shield_burst", 1);
-        testPlayer.addPassiveSkill(shieldBurst);
+        testPlayer.addPassiveSkill(createPassiveSkill("shield_burst", 1));
+        int monsterHp = testMonster.getCurrentHp();
+        int playerHp = testPlayer.getCurrentHp();
 
-        int monsterHpBefore = testMonster.getCurrentHp();
+        strikePlayer(150);
 
-        // When - 直接受到伤害（无护盾）
-        testPlayer.setCurrentHp(200);
-        battleManager.dealPhysicalDamage(testMonster, testPlayer, 50, battleContext);
-
-        // Then - 怪物不应该受到额外伤害
-        int actualDamage = monsterHpBefore - testMonster.getCurrentHp();
-        // 50伤害 - 10防御 = 40伤害
-        assertTrue("伤害应该正常（不包含反击）", actualDamage <= 45);
-
-        // 不应该有碎盾冲击日志
-        boolean hasShieldBurstLog = false;
-        for (var log : battleContext.battleLogs) {
-            if (log.getType() == LogType.ACTION && log.getFormattedMessage().contains("【碎盾冲击】")) {
-                hasShieldBurstLog = true;
-            }
-        }
-
-        assertFalse("无护盾时不应触发碎盾冲击", hasShieldBurstLog);
-
-        printBattleLogs();
+        assertEquals("玩家实际受到物理伤害", playerHp - 100, testPlayer.getCurrentHp());
+        assertEquals(monsterHp, testMonster.getCurrentHp());
+        assertFalse(hasShieldBurstLog());
     }
 
-    /**
-     * 测试等级递增效果
-     */
     @Test
     public void testScalingByLevel() {
-        int playerDef = testPlayer.getFinalAttributes().physicalDef;
-
-        // 等级1：20%
-        int aoeDamage1 = (int) (playerDef * 0.2);
-
-        // 等级5：60%
-        int aoeDamage5 = (int) (playerDef * 0.6);
-
-        assertTrue("等级5的AOE伤害应该大于等级1", aoeDamage5 > aoeDamage1);
-
-        System.out.println("防御力: " + playerDef);
-        System.out.println("等级1AOE伤害: " + aoeDamage1);
-        System.out.println("等级5AOE伤害: " + aoeDamage5);
-
-        printBattleLogs();
+        assertEquals("等级1按40%防御力反击", 20, breakShieldAndMeasureDamage(1));
+        resetEntityStates();
+        assertEquals("等级5按120%防御力反击", 60, breakShieldAndMeasureDamage(5));
     }
 
-    /**
-     * 测试护盾未完全击碎时不触发
-     */
     @Test
     public void testNoTriggerWhenShieldNotBroken() {
-        // Given
-        PassiveSkill shieldBurst = createPassiveSkill("shield_burst", 1);
-        testPlayer.addPassiveSkill(shieldBurst);
+        testPlayer.addPassiveSkill(createPassiveSkill("shield_burst", 1));
+        int monsterHp = testMonster.getCurrentHp();
+        int playerHp = testPlayer.getCurrentHp();
 
-        int monsterHpBefore = testMonster.getCurrentHp();
+        ShieldBuff shield = addShield(testPlayer, 100);
+        strikePlayer(80);
 
-        // 添加护盾（但不会被打碎）
-        ShieldBuff shieldBuff = new ShieldBuff(
-            "test_shield",
-            "测试护盾",
-            "吸收%d点伤害",
-            com.example.treasure_and_battle.model.buff.BuffType.BUFF,
-            false,
-            -1,
-            100, // 大量护盾，不会被打碎
-            false,
-            1.0f
-        );
-        testPlayer.getActiveBuffList().add(shieldBuff);
-        testPlayer.markAttributeCacheDirty();
-
-        // When - 受到伤害（护盾不会被完全击碎）
-        testPlayer.setCurrentHp(200);
-        testMonster.getBaseAttributes().physicalAtk = 20;
-        testMonster.markAttributeCacheDirty();
-
-        battleManager.dealPhysicalDamage(testMonster, testPlayer, 20, battleContext);
-
-        // Then - 不应该触发碎盾冲击
-        boolean hasShieldBurstLog = false;
-        for (var log : battleContext.battleLogs) {
-            if (log.getType() == LogType.ACTION && log.getFormattedMessage().contains("【碎盾冲击】")) {
-                hasShieldBurstLog = true;
-            }
-        }
-
-        assertFalse("护盾未击碎时不应该触发", hasShieldBurstLog);
-
-        printBattleLogs();
+        assertEquals("护盾消耗30点且仍存在", 70, shield.getStackCount());
+        assertEquals(playerHp, testPlayer.getCurrentHp());
+        assertEquals(monsterHp, testMonster.getCurrentHp());
+        assertFalse(hasShieldBurstLog());
     }
 
-    /**
-     * 测试敌人已死亡时不造成伤害
-     */
     @Test
     public void testNoDamageToDeadEnemy() {
-        // Given
-        PassiveSkill shieldBurst = createPassiveSkill("shield_burst", 1);
-        testPlayer.addPassiveSkill(shieldBurst);
+        testPlayer.addPassiveSkill(createPassiveSkill("shield_burst", 1));
+        Monster deadMonster = addMonster();
+        deadMonster.takeDamage(deadMonster.getCurrentHp());
+        int livingHp = testMonster.getCurrentHp();
 
-        // 怪物已经死亡
-        testMonster.setCurrentHp(0);
+        addShield(testPlayer, 10);
+        strikePlayer(150);
 
-        // 添加护盾
-        ShieldBuff shieldBuff = new ShieldBuff(
-            "test_shield",
-            "测试护盾",
-            "吸收%d点伤害",
-            com.example.treasure_and_battle.model.buff.BuffType.BUFF,
-            false,
-            -1,
-            10,
-            false,
-            1.0f
-        );
-        testPlayer.getActiveBuffList().add(shieldBuff);
-        testPlayer.markAttributeCacheDirty();
-
-        // When - 击碎护盾
-        testPlayer.setCurrentHp(200);
-        // 提高怪物攻击力以确保护盾被击碎（需要击穿50防御 + 10护盾）
-        testMonster.getBaseAttributes().physicalAtk = 150;
-        testMonster.markAttributeCacheDirty();
-
-        battleManager.dealPhysicalDamage(testMonster, testPlayer, 150, battleContext);
-
-        // Then - 怪物HP应该仍为0（已经是死亡状态）
-        assertEquals("死亡敌人不应受到伤害", 0, testMonster.getCurrentHp());
-
-        printBattleLogs();
+        assertEquals(0, deadMonster.getCurrentHp());
+        assertEquals(livingHp - 20, testMonster.getCurrentHp());
+        assertLogContains(LogType.ACTION, "对 1 个敌人发动反击");
     }
 
-    /**
-     * 测试真实伤害类型
-     */
     @Test
     public void testTrueDamageType() {
-        // Given
-        PassiveSkill shieldBurst = createPassiveSkill("shield_burst", 1);
-        testPlayer.addPassiveSkill(shieldBurst);
-
-        int playerDef = testPlayer.getFinalAttributes().physicalDef;
-        int expectedAoeDamage = (int) (playerDef * 0.2);
-
-        // 提高怪物防御，测试真实伤害无视防御
         testMonster.getBaseAttributes().physicalDef = 1000;
         testMonster.markAttributeCacheDirty();
-        testMonster.setCurrentHp(300);
+        ShieldBuff enemyShield = addShield(testMonster, 50);
 
-        // 添加护盾
-        ShieldBuff shieldBuff = new ShieldBuff(
-            "test_shield",
-            "测试护盾",
-            "吸收%d点伤害",
-            com.example.treasure_and_battle.model.buff.BuffType.BUFF,
-            false,
-            -1,
-            10,
-            false,
-            1.0f
-        );
-        testPlayer.getActiveBuffList().add(shieldBuff);
-        testPlayer.markAttributeCacheDirty();
-
-        // When - 击碎护盾
-        testPlayer.setCurrentHp(200);
-        // 提高怪物攻击力以确保护盾被击碎（需要击穿50防御 + 10护盾）
-        testMonster.getBaseAttributes().physicalAtk = 150;
-        testMonster.markAttributeCacheDirty();
-
-        battleManager.dealPhysicalDamage(testMonster, testPlayer, 150, battleContext);
-
-        // Then - 真实伤害应该无视防御
-        int actualDamage = 300 - testMonster.getCurrentHp();
-        assertEquals("真实伤害应该等于防御反击伤害", expectedAoeDamage, actualDamage);
-
-        System.out.println("怪物防御: 1000");
-        System.out.println("预期真实伤害: " + expectedAoeDamage);
-        System.out.println("实际伤害: " + actualDamage);
-
-        printBattleLogs();
+        assertEquals("碎盾冲击伤害无视高额防御", 20, breakShieldAndMeasureDamage(1));
+        assertEquals("真实伤害不会消耗敌人的护盾", 50, enemyShield.getStackCount());
     }
 
-    /**
-     * 测试日志记录
-     */
     @Test
     public void testBattleLog() {
-        // Given
-        PassiveSkill shieldBurst = createPassiveSkill("shield_burst", 3); // 40%
-        testPlayer.addPassiveSkill(shieldBurst);
+        assertEquals(40, breakShieldAndMeasureDamage(3));
 
-        // 添加护盾
-        ShieldBuff shieldBuff = new ShieldBuff(
-            "test_shield",
-            "测试护盾",
-            "吸收%d点伤害",
-            com.example.treasure_and_battle.model.buff.BuffType.BUFF,
-            false,
-            -1,
-            10,
-            false,
-            1.0f
-        );
-        testPlayer.getActiveBuffList().add(shieldBuff);
-        testPlayer.markAttributeCacheDirty();
-
-        testMonster.setCurrentHp(300);
-
-        // When
-        testPlayer.setCurrentHp(200);
-        // 提高怪物攻击力以确保护盾被击碎
-        testMonster.getBaseAttributes().physicalAtk = 150;
-        testMonster.markAttributeCacheDirty();
-
-        battleManager.dealPhysicalDamage(testMonster, testPlayer, 150, battleContext);
-
-        // Then - 验证日志
-        assertLogExists(LogType.ACTION);
         assertLogContains(LogType.ACTION, "【碎盾冲击】");
         assertLogContains(LogType.ACTION, "护盾被击碎");
-        assertLogContains(LogType.ACTION, "防御反击伤害");
+        assertLogContains(LogType.ACTION, "总共造成 40 点防御反击伤害（基于防御力的80%）");
+    }
 
-        printBattleLogs();
+    private int breakShieldAndMeasureDamage(int rank) {
+        testPlayer.addPassiveSkill(createPassiveSkill("shield_burst", rank));
+        int monsterHp = testMonster.getCurrentHp();
+        ShieldBuff shield = addShield(testPlayer, 10);
+        strikePlayer(150);
+        assertEquals(0, shield.getStackCount());
+        return monsterHp - testMonster.getCurrentHp();
+    }
+
+    private ShieldBuff addShield(BattleEntity owner, int amount) {
+        ShieldBuff shield = new ShieldBuff("test_shield", "测试护盾", "吸收%d点伤害",
+                BuffType.BUFF, false, -1, amount, false, 1.0f);
+        owner.getActiveBuffList().add(shield);
+        owner.markAttributeCacheDirty();
+        return shield;
+    }
+
+    private Monster addMonster() {
+        Monster monster = MonsterManager.getInstance(context).createMonsterWithoutAffixes(1001);
+        monster.getBaseAttributes().maxHp = 300;
+        monster.markAttributeCacheDirty();
+        monster.setCurrentHp(300);
+        battleContext.monsters.add(monster);
+        return monster;
+    }
+
+    private void strikePlayer(int damage) {
+        battleManager.dealPhysicalDamage(testMonster, testPlayer, damage, battleContext);
+    }
+
+    private boolean hasShieldBurstLog() {
+        return battleContext.battleLogs.stream()
+                .anyMatch(log -> log.getType() == LogType.ACTION && log.getFormattedMessage().contains("【碎盾冲击】"));
     }
 }

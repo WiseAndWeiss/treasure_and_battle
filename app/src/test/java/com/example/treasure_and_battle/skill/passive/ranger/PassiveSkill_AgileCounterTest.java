@@ -39,7 +39,7 @@ public class PassiveSkill_AgileCounterTest extends PassiveSkillTestBase {
     }
 
     /**
-     * 测试等级3：战斗开始时闪避率提升6%，反击造成40%伤害
+     * 测试等级3：战斗开始时闪避率提升6%，反击造成60%伤害
      */
     @Test
     public void testAgileCounterLevel3() {
@@ -59,7 +59,7 @@ public class PassiveSkill_AgileCounterTest extends PassiveSkillTestBase {
     }
 
     /**
-     * 测试等级5：战斗开始时闪避率提升10%，反击造成60%伤害
+     * 测试等级5：战斗开始时闪避率提升10%，反击造成100%伤害
      */
     @Test
     public void testAgileCounterLevel5() {
@@ -126,14 +126,13 @@ public class PassiveSkill_AgileCounterTest extends PassiveSkillTestBase {
         int attackerHpAfter = testMonster.getCurrentHp();
         int actualDamage = attackerHpBefore - attackerHpAfter;
 
-        // Then - 验证反击伤害约为20点（100物理攻击 * 20% = 20）
-        assertTrue("反击伤害应该约为20点", Math.abs(actualDamage - 20) <= 2);
+        assertEquals("等级1反击造成20%物理攻击伤害", 20, actualDamage);
 
         printBattleLogs();
     }
 
     /**
-     * 测试等级5反击伤害（60%物理攻击）
+     * 测试等级5反击伤害（100%物理攻击）
      */
     @Test
     public void testAgileCounterCounterDamageLevel5() {
@@ -154,8 +153,7 @@ public class PassiveSkill_AgileCounterTest extends PassiveSkillTestBase {
         int attackerHpAfter = testMonster.getCurrentHp();
         int actualDamage = attackerHpBefore - attackerHpAfter;
 
-        // Then - 验证反击伤害约为60点（100物理攻击 * 60% = 60）
-        assertTrue("反击伤害应该约为60点", Math.abs(actualDamage - 60) <= 3);
+        assertEquals("等级5反击造成100%物理攻击伤害", 100, actualDamage);
 
         printBattleLogs();
     }
@@ -215,8 +213,8 @@ public class PassiveSkill_AgileCounterTest extends PassiveSkillTestBase {
         int totalDamage = attackerHpBefore - attackerHpAfter;
 
         // Then - 验证每次闪避都造成反击伤害
-        // 3次反击，每次10%伤害（默认50物攻的20% = 10点），总计约30点
-        assertTrue("多次反击应该造成更高伤害，实际伤害: " + totalDamage, totalDamage >= 30);
+        // 默认50物攻，每次反击10点。
+        assertEquals("三次闪避分别触发反击", 30, totalDamage);
 
         printBattleLogs();
     }

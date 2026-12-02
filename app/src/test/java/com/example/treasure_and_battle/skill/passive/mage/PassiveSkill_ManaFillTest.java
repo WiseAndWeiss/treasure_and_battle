@@ -1,6 +1,5 @@
 package com.example.treasure_and_battle.skill.passive.mage;
 
-import com.example.treasure_and_battle.battle.log.LogType;
 import com.example.treasure_and_battle.buff.impl.attribute.AttributeBuff;
 import com.example.treasure_and_battle.skill.passive.PassiveSkill;
 import com.example.treasure_and_battle.skill.passive.PassiveSkillTestBase;
@@ -58,18 +57,17 @@ public class PassiveSkill_ManaFillTest extends PassiveSkillTestBase {
         PassiveSkill manaFill = createPassiveSkill("mana_fill", 1);
         addPassiveSkillToEntity(testPlayer, manaFill);
 
-        // 设置MP已满
+        // 使用整数百分比对应的面板值，避免 50 × 1.05 的浮点舍入边界。
+        testPlayer.getBaseAttributes().magicalAtk = 100;
+        testPlayer.markAttributeCacheDirty();
         testPlayer.setCurrentMp(testPlayer.getFinalAttributes().maxMp);
-        int magAtkBefore = testPlayer.getFinalAttributes().magicalAtk;
+        assertEquals(100, testPlayer.getFinalAttributes().magicalAtk);
 
         // When - 触发回合开始
         manaFill.onRoundStart(testPlayer, battleContext);
 
         // Then
-        int magAtkAfter = testPlayer.getFinalAttributes().magicalAtk;
-        assertTrue("魔法攻击应该提升", magAtkAfter > magAtkBefore);
-        // 验证提升幅度合理
-        assertTrue("魔法攻击提升幅度应该合理", magAtkAfter >= magAtkBefore + 3);
+        assertEquals("等级1满蓝时魔法攻击提升5%", 105, testPlayer.getFinalAttributes().magicalAtk);
 
         // 验证有魔法攻击buff
         AttributeBuff magicAtkBuff = (AttributeBuff) testPlayer.getActiveBuffList().stream()
@@ -83,7 +81,7 @@ public class PassiveSkill_ManaFillTest extends PassiveSkillTestBase {
     }
 
     /**
-     * 测试等级3：7%MP恢复，MP满时12%魔法攻击提升
+     * 测试等级3：7%MP恢复
      */
     @Test
     public void testManaFillLevel3MpNotFull() {
@@ -109,7 +107,7 @@ public class PassiveSkill_ManaFillTest extends PassiveSkillTestBase {
     }
 
     /**
-     * 测试等级5：12%MP恢复，MP满时15%魔法攻击提升
+     * 测试等级5：MP满时魔法攻击提升25%
      */
     @Test
     public void testManaFillLevel5MpFull() {
@@ -117,18 +115,16 @@ public class PassiveSkill_ManaFillTest extends PassiveSkillTestBase {
         PassiveSkill manaFill = createPassiveSkill("mana_fill", 5);
         addPassiveSkillToEntity(testPlayer, manaFill);
 
-        // 设置MP已满
+        testPlayer.getBaseAttributes().magicalAtk = 100;
+        testPlayer.markAttributeCacheDirty();
         testPlayer.setCurrentMp(testPlayer.getFinalAttributes().maxMp);
-        int magAtkBefore = testPlayer.getFinalAttributes().magicalAtk;
+        assertEquals(100, testPlayer.getFinalAttributes().magicalAtk);
 
         // When - 触发回合开始
         manaFill.onRoundStart(testPlayer, battleContext);
 
         // Then
-        int magAtkAfter = testPlayer.getFinalAttributes().magicalAtk;
-        assertTrue("魔法攻击应该提升", magAtkAfter > magAtkBefore);
-        // 验证提升幅度合理
-        assertTrue("魔法攻击提升幅度应该合理", magAtkAfter >= magAtkBefore + 10);
+        assertEquals("等级5满蓝时魔法攻击提升25%", 125, testPlayer.getFinalAttributes().magicalAtk);
 
         printBattleLogs();
     }

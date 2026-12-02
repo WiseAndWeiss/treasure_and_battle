@@ -1,9 +1,11 @@
 package com.example.treasure_and_battle.skill.passive.warrior;
 
 import com.example.treasure_and_battle.model.common.TriggerType;
+import com.example.treasure_and_battle.battle.damage.DamageConfig;
 
 import com.example.treasure_and_battle.battle.log.LogType;
 import com.example.treasure_and_battle.manager.skill.PassiveSkillManager;
+import com.example.treasure_and_battle.manager.battle.DamageManager;
 import com.example.treasure_and_battle.buff.BaseBuff;
 import com.example.treasure_and_battle.buff.impl.damage.DamageReductionBuff;
 import com.example.treasure_and_battle.skill.passive.PassiveSkill;
@@ -20,7 +22,7 @@ import static org.junit.Assert.*;
 public class PassiveSkill_StrongBodyTest extends PassiveSkillTestBase {
 
     /**
-     * 测试等级1：获得1点体魄，受到所有伤害降低3%
+     * 测试等级1：获得5点体魄，受到所有伤害降低3%
      */
     @Test
     public void testStrongBodyLevel1() {
@@ -32,7 +34,7 @@ public class PassiveSkill_StrongBodyTest extends PassiveSkillTestBase {
         PassiveSkillManager.getInstance().trigger(testPlayer, battleContext, TriggerType.ON_BATTLE_START);
 
         // Then - 验证体魄增加
-        assertEquals("体魄应该增加1点", 11, testPlayer.getBaseAttributes().physique);
+        assertEquals("体魄应该增加5点", 15, testPlayer.getBaseAttributes().physique);
 
         // 验证伤害降低buff
         boolean hasDamageReductionBuff = false;
@@ -57,23 +59,16 @@ public class PassiveSkill_StrongBodyTest extends PassiveSkillTestBase {
         // Given
         PassiveSkill strongBody = createPassiveSkill("strong_body", 3); // 7%伤害降低
         testPlayer.addPassiveSkill(strongBody);
-        testPlayer.setCurrentHp(200);
+        testPlayer.getBaseAttributes().physicalDef = 0;
+        testPlayer.markAttributeCacheDirty();
+        int hpBefore = testPlayer.getCurrentHp();
         PassiveSkillManager.getInstance().trigger(testPlayer, battleContext, TriggerType.ON_BATTLE_START);
 
-        int monsterHpBefore = testMonster.getCurrentHp();
+        int damage = DamageManager.getInstance(context).dealDamage(
+                DamageConfig.buffPhysical(), testMonster, testPlayer, 100, battleContext);
 
-        // When - 受到伤害
-        testMonster.getBaseAttributes().physicalAtk = 100;
-        testMonster.markAttributeCacheDirty();
-
-        battleManager.dealPhysicalDamage(testMonster, testPlayer, 100, battleContext);
-
-        // Then - 验证伤害降低了7%
-        int damageDealt = 200 - testPlayer.getCurrentHp();
-        int expectedDamage = (int) (100 * 0.93); // 100 * (100-7)%
-
-        System.out.println("预期伤害: " + expectedDamage + ", 实际伤害: " + damageDealt);
-        assertTrue("伤害应该降低", damageDealt < 100);
+        assertEquals("等级3减免7%的伤害", 93, damage);
+        assertEquals(hpBefore - 93, testPlayer.getCurrentHp());
 
         printBattleLogs();
     }
@@ -84,7 +79,7 @@ public class PassiveSkill_StrongBodyTest extends PassiveSkillTestBase {
     @Test
     public void testPhysiqueBonus() {
         // Given
-        PassiveSkill strongBody = createPassiveSkill("strong_body", 3); // 2点体魄
+        PassiveSkill strongBody = createPassiveSkill("strong_body", 3);
         int originalPhysique = testPlayer.getBaseAttributes().physique;
 
         // When
@@ -92,7 +87,7 @@ public class PassiveSkill_StrongBodyTest extends PassiveSkillTestBase {
         PassiveSkillManager.getInstance().trigger(testPlayer, battleContext, TriggerType.ON_BATTLE_START);
 
         // Then
-        assertEquals("体魄应该增加2点", originalPhysique + 2, testPlayer.getBaseAttributes().physique);
+        assertEquals("等级3应该增加7点体魄", originalPhysique + 7, testPlayer.getBaseAttributes().physique);
 
         printBattleLogs();
     }
@@ -116,11 +111,12 @@ public class PassiveSkill_StrongBodyTest extends PassiveSkillTestBase {
         }
 
         assertNotNull("等级1应该有伤害降低buff", buff1);
+        assertEquals(3, buff1.getDamageReductionPercent());
+        assertEquals(originalPhysique + 5, testPlayer.getBaseAttributes().physique);
 
         // 测试等级5（12%伤害降低）
-        testPlayer.getActiveBuffList().clear();
         testPlayer.getBaseAttributes().physique = originalPhysique;
-        battleContext.battleLogs.clear();
+        resetEntityStates();
 
         testPlayer.addPassiveSkill(createPassiveSkill("strong_body", 5));
         PassiveSkillManager.getInstance().trigger(testPlayer, battleContext, TriggerType.ON_BATTLE_START);
@@ -133,7 +129,8 @@ public class PassiveSkill_StrongBodyTest extends PassiveSkillTestBase {
         }
 
         assertNotNull("等级5应该有伤害降低buff", buff5);
-        assertTrue("等级5伤害降低应该大于等级1", buff5.getDamageReductionPercent() > buff1.getDamageReductionPercent());
+        assertEquals(12, buff5.getDamageReductionPercent());
+        assertEquals(originalPhysique + 10, testPlayer.getBaseAttributes().physique);
 
         System.out.println("等级1伤害降低: " + buff1.getDamageReductionPercent() + "%");
         System.out.println("等级5伤害降低: " + buff5.getDamageReductionPercent() + "%");
