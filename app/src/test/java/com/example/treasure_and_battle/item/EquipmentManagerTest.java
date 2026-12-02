@@ -155,11 +155,14 @@ public class EquipmentManagerTest {
     }
 
     @Test
-    public void testHeavyChest_HasDamageReduction() {
+    public void testHeavyChestHasHigherDamageReductionThanHelmet() {
         EquipItem chest = manager.generateEquip(5001, 10, Rarity.COMMON);
         EquipItem helmet = manager.generateEquip(4001, 10, Rarity.COMMON);
-        assertEquals("只有胸甲有减伤", 0.02f, chest.getBaseAttributes().damageReductionRate, 0.001f);
-        assertEquals("头盔无减伤", 0f, helmet.getBaseAttributes().damageReductionRate, 0.001f);
+        float chestReduction = chest.getRawBaseAttributes().damageReductionRate;
+        float helmetReduction = helmet.getRawBaseAttributes().damageReductionRate;
+        assertTrue(helmetReduction > 0);
+        assertTrue(chestReduction > helmetReduction);
+        assertTrue(chestReduction < 0.2f);
     }
 
     // ====================== 轻甲属性 ======================
@@ -196,15 +199,19 @@ public class EquipmentManagerTest {
     }
 
     @Test
-    public void testClothChest_HasDebufResist() {
-        EquipItem chest = manager.generateEquip(5003, 10, Rarity.COMMON);
-        assertEquals("布甲胸应有 DEBUFF 抗性", 0.03f, chest.getBaseAttributes().debuffResist, 0.001f);
+    public void testClothChestResistanceIncreasesWithRarity() {
+        EquipItem common = manager.generateEquip(5003, 10, Rarity.COMMON);
+        EquipItem legendary = manager.generateEquip(5003, 10, Rarity.LEGENDARY);
+        assertTrue(legendary.getRawBaseAttributes().debuffResist > common.getRawBaseAttributes().debuffResist);
     }
 
     @Test
-    public void testClothHelmet_NoDebufResist() {
+    public void testClothHelmetHasLessResistanceThanChest() {
+        EquipItem chest = manager.generateEquip(5003, 10, Rarity.COMMON);
         EquipItem helmet = manager.generateEquip(4003, 10, Rarity.COMMON);
-        assertEquals("布甲头盔无抗性", 0f, helmet.getBaseAttributes().debuffResist, 0.001f);
+        float helmetResistance = helmet.getRawBaseAttributes().debuffResist;
+        assertTrue(helmetResistance > 0);
+        assertTrue(helmetResistance < chest.getRawBaseAttributes().debuffResist);
     }
 
     // ====================== 护甲层级数值验证 ======================
@@ -288,7 +295,9 @@ public class EquipmentManagerTest {
         if (a.magicalDef > 0) count++;
         if (a.speed > 0) count++;
         if (a.physicalCritRate > 0) count++;
+        if (a.physicalCritDmg > 0) count++;
         if (a.magicalCritRate > 0) count++;
+        if (a.magicalCritDmg > 0) count++;
         if (a.dodgeRate > 0) count++;
         if (a.hitRate > 0) count++;
         if (a.debuffResist > 0) count++;

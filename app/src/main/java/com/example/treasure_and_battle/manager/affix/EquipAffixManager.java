@@ -1,6 +1,9 @@
 package com.example.treasure_and_battle.manager.affix;
 
 import android.content.Context;
+import android.util.Log;
+
+import com.example.treasure_and_battle.manager.game.AssetConfigLoader;
 import com.example.treasure_and_battle.affix.BaseEquipAffix;
 import com.example.treasure_and_battle.affix.EquipAffixFactory;
 import com.example.treasure_and_battle.utils.RngEngine;
@@ -10,29 +13,21 @@ import com.example.treasure_and_battle.model.common.Rarity;
 import com.example.treasure_and_battle.model.item.equip.EquipCategory;
 import com.example.treasure_and_battle.model.item.equip.EquipItem;
 import com.example.treasure_and_battle.utils.RandomUtils;
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
 
-import java.io.InputStream;
-import java.lang.reflect.Type;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
 public class EquipAffixManager {
     private static EquipAffixManager instance;
-    private final Context context;
-    private final Gson gson;
     private final Random rng = new Random();
 
-    private final Map<Integer, EquipAffixTemplate> templateMap = new HashMap<>();
+    private final Map<Integer, EquipAffixTemplate> templateMap;
 
     private EquipAffixManager(Context context) {
-        this.context = context.getApplicationContext();
-        this.gson = new Gson();
-        loadTemplates();
+        templateMap = loadTemplates(context);
     }
 
     public static synchronized EquipAffixManager getInstance(Context context) {
@@ -42,22 +37,19 @@ public class EquipAffixManager {
         return instance;
     }
 
-    private void loadTemplates() {
+    private static Map<Integer, EquipAffixTemplate> loadTemplates(Context context) {
         try {
-            InputStream is = context.getAssets().open("configs/equip_affix_config.json");
-            int size = is.available();
-            byte[] buffer = new byte[size];
-            is.read(buffer);
-            is.close();
-            String json = new String(buffer, "UTF-8");
-
-            Type type = new TypeToken<ConfigWrapper>() {}.getType();
-            ConfigWrapper wrapper = gson.fromJson(json, type);
-            for (EquipAffixTemplate template : wrapper.affix_templates) {
-                templateMap.put(template.getTemplateId(), template);
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
+            return AssetConfigLoader.readIndex(context, "configs/equip_affix_config.json", ConfigWrapper.class,
+                    wrapper -> wrapper.affix_templates, template -> {
+                        if (template.getTemplateId() <= 0 || template.getAffixClass() == null
+                                || template.getAffixClass().isEmpty()) {
+                            throw new IllegalArgumentException("Invalid equipment affix template");
+                        }
+                        return template.getTemplateId();
+                    });
+        } catch (AssetConfigLoader.ConfigException e) {
+            Log.e("EquipAffixManager", e.getMessage(), e);
+            return Collections.emptyMap();
         }
     }
 

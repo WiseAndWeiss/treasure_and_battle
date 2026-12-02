@@ -10,7 +10,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** Loads a UTF-8 JSON asset and validates it before callers publish any of its data. */
 public final class AssetConfigLoader {
@@ -23,8 +28,38 @@ public final class AssetConfigLoader {
      */
     public static <T> T read(Context context, String assetPath, Class<T> type,
                              Consumer<T> validator) throws ConfigException {
+        return readAsset(context, assetPath, type, config -> {
+            validator.accept(config);
+            return config;
+        });
+    }
+
+    /** Rejects a missing list, invalid keys and duplicate keys before exposing the index. */
+    public static <T, K, V> Map<K, V> readIndex(Context context, String assetPath, Class<T> type,
+                                                Function<T, List<V>> entries, Function<V, K> keyFor)
+            throws ConfigException {
+        return readAsset(context, assetPath, type, config -> {
+            List<V> values = entries.apply(config);
+            if (values == null) throw new IllegalArgumentException("Missing template list");
+            Map<K, V> index = new HashMap<>();
+            for (V value : values) {
+                if (value == null) throw new IllegalArgumentException("Null template");
+                K key = keyFor.apply(value);
+                if (key == null || key instanceof String && ((String) key).trim().isEmpty()) {
+                    throw new IllegalArgumentException("Missing template key");
+                }
+                if (index.putIfAbsent(key, value) != null) {
+                    throw new IllegalArgumentException("Duplicate template key: " + key);
+                }
+            }
+            return Collections.unmodifiableMap(index);
+        });
+    }
+
+    private static <T, R> R readAsset(Context context, String assetPath, Class<T> type,
+                                      Function<T, R> convert) throws ConfigException {
         try {
-            return read(context.getAssets().open(assetPath), assetPath, type, validator);
+            return decode(context.getAssets().open(assetPath), assetPath, type, convert);
         } catch (ConfigException e) {
             throw e;
         } catch (IOException e) {
@@ -35,13 +70,20 @@ public final class AssetConfigLoader {
     /** Reads and closes the stream, including when parsing or validation fails. */
     public static <T> T read(InputStream source, String assetPath, Class<T> type,
                              Consumer<T> validator) throws ConfigException {
+        return decode(source, assetPath, type, config -> {
+            validator.accept(config);
+            return config;
+        });
+    }
+
+    private static <T, R> R decode(InputStream source, String assetPath, Class<T> type,
+                                    Function<T, R> convert) throws ConfigException {
         try (JsonReader reader = new JsonReader(new InputStreamReader(source, StandardCharsets.UTF_8))) {
             T config = GSON.getAdapter(type).read(reader);
             if (config == null || reader.peek() != JsonToken.END_DOCUMENT) {
                 throw new IllegalArgumentException("Expected one non-null JSON document");
             }
-            validator.accept(config);
-            return config;
+            return convert.apply(config);
         } catch (RuntimeException | IOException e) {
             throw new ConfigException(assetPath, e);
         }

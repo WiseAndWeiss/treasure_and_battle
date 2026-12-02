@@ -1,6 +1,9 @@
 package com.example.treasure_and_battle.manager.item;
 
 import android.content.Context;
+import android.util.Log;
+
+import com.example.treasure_and_battle.manager.game.AssetConfigLoader;
 import com.example.treasure_and_battle.affix.impl.equip.attribute.EquipAttributeAffix;
 import com.example.treasure_and_battle.manager.affix.EquipAffixManager;
 import com.example.treasure_and_battle.model.affix.EquipAffixScope;
@@ -13,13 +16,10 @@ import com.example.treasure_and_battle.model.item.equip.EquipSlot;
 import com.example.treasure_and_battle.model.item.equip.EquipTemplate;
 import com.example.treasure_and_battle.model.item.equip.WeaponType;
 import com.example.treasure_and_battle.affix.BaseAffix;
-import com.google.gson.Gson;
 
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -29,12 +29,12 @@ public class EquipmentManager {
     private static EquipmentManager instance;
     private final Context context;
     private final Random random;
-    private final Map<Integer, EquipTemplate> templateMap = new HashMap<>();
+    private final Map<Integer, EquipTemplate> templateMap;
 
     private EquipmentManager(Context context) {
         this.context = context.getApplicationContext();
         this.random = new Random();
-        loadTemplates();
+        templateMap = loadTemplates(this.context);
     }
 
     public static synchronized EquipmentManager getInstance(Context context) {
@@ -44,25 +44,20 @@ public class EquipmentManager {
         return instance;
     }
 
-    private void loadTemplates() {
+    private static Map<Integer, EquipTemplate> loadTemplates(Context context) {
         try {
-            InputStream is = context.getAssets().open("configs/equip_config.json");
-            int size = is.available();
-            byte[] buffer = new byte[size];
-            is.read(buffer);
-            is.close();
-            String json = new String(buffer, "UTF-8");
-
-            Gson gson = new Gson();
-            EquipConfigWrapper wrapper = gson.fromJson(json, EquipConfigWrapper.class);
-
-            if (wrapper != null && wrapper.equip_templates != null) {
-                for (EquipTemplate template : wrapper.equip_templates) {
-                    templateMap.put(template.getTemplateId(), template);
-                }
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
+            return AssetConfigLoader.readIndex(context, "configs/equip_config.json", EquipConfigWrapper.class,
+                    wrapper -> wrapper.equip_templates, template -> {
+                        if (template.getTemplateId() <= 0 || template.getEquipId() == null
+                                || template.getEquipId().isEmpty()) {
+                            throw new IllegalArgumentException("Invalid equipment template ID");
+                        }
+                        EquipSlot.valueOf(template.getSlot());
+                        return template.getTemplateId();
+                    });
+        } catch (AssetConfigLoader.ConfigException e) {
+            Log.e("EquipmentManager", e.getMessage(), e);
+            return Collections.emptyMap();
         }
     }
 
@@ -98,13 +93,7 @@ public class EquipmentManager {
         EquipTemplate template = templateMap.get(templateId);
         if (template == null) return null;
 
-        EquipSlot slot;
-        try {
-            slot = EquipSlot.valueOf(template.getSlot());
-        } catch (IllegalArgumentException e) {
-            slot = EquipSlot.WEAPON;
-        }
-
+        EquipSlot slot = EquipSlot.valueOf(template.getSlot());
         EquipItem equip = new EquipItem(template.getEquipId(), template.getName(), rarity, level * 10, level, slot);
 
         double basePower = calculateBasePower(level);

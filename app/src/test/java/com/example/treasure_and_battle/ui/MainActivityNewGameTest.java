@@ -57,13 +57,10 @@ public class MainActivityNewGameTest {
     }
 
     private static void resetSingletons() throws Exception {
-        for (String clz : new String[]{"GameManager", "SaveManager"}) {
-            try {
-                Field f = Class.forName("com.example.treasure_and_battle.manager." + clz)
-                        .getDeclaredField("instance");
-                f.setAccessible(true);
-                f.set(null, null);
-            } catch (NoSuchFieldException ignored) {}
+        for (Class<?> manager : new Class<?>[]{GameManager.class, SaveManager.class}) {
+            Field instance = manager.getDeclaredField("instance");
+            instance.setAccessible(true);
+            instance.set(null, null);
         }
     }
 

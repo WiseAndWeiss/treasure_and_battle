@@ -1,6 +1,9 @@
 package com.example.treasure_and_battle.manager.item;
 
 import android.content.Context;
+import android.util.Log;
+
+import com.example.treasure_and_battle.manager.game.AssetConfigLoader;
 
 import com.example.treasure_and_battle.model.common.Rarity;
 import com.example.treasure_and_battle.model.item.consumable.ConsumableItem;
@@ -11,33 +14,28 @@ import com.example.treasure_and_battle.model.item.gem.GemTemplate;
 import com.example.treasure_and_battle.model.item.Item;
 import com.example.treasure_and_battle.model.item.material.MaterialItem;
 import com.example.treasure_and_battle.model.item.material.MaterialTemplate;
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
 
 import com.example.treasure_and_battle.utils.RandomUtils;
 
-import java.io.InputStream;
-import java.lang.reflect.Type;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 public class ItemManager {
     private static ItemManager instance;
-    private Context context;
-    private Gson gson;
-
-    private Map<String, MaterialTemplate> materialTemplates = new HashMap<>();
-    private Map<String, ConsumableTemplate> consumableTemplates = new HashMap<>();
-    private Map<String, GemTemplate> gemTemplates = new HashMap<>();
+    private final Map<String, MaterialTemplate> materialTemplates;
+    private final Map<String, ConsumableTemplate> consumableTemplates;
+    private final Map<String, GemTemplate> gemTemplates;
 
     private ItemManager(Context context) {
-        this.context = context.getApplicationContext();
-        this.gson = new Gson();
-        loadMaterialTemplates();
-        loadConsumableTemplates();
-        loadGemTemplates();
+        materialTemplates = loadTemplates(context, "configs/material_config.json", MaterialConfigWrapper.class,
+                wrapper -> wrapper.material_templates, MaterialTemplate::getMaterialId);
+        consumableTemplates = loadTemplates(context, "configs/consumable_config.json", ConsumableConfigWrapper.class,
+                wrapper -> wrapper.consumable_templates, ConsumableTemplate::getConsumableId);
+        gemTemplates = loadTemplates(context, "configs/gem_config.json", GemConfigWrapper.class,
+                wrapper -> wrapper.gem_templates, GemTemplate::getGemId);
     }
 
     public static synchronized ItemManager getInstance(Context context) {
@@ -51,68 +49,13 @@ public class ItemManager {
         instance = null;
     }
 
-    // ====================== 加载模板 ======================
-
-    private void loadMaterialTemplates() {
+    private static <T, V> Map<String, V> loadTemplates(Context context, String path, Class<T> wrapperType,
+                                                       Function<T, List<V>> entries, Function<V, String> id) {
         try {
-            InputStream is = context.getAssets().open("configs/material_config.json");
-            int size = is.available();
-            byte[] buffer = new byte[size];
-            is.read(buffer);
-            is.close();
-            String json = new String(buffer, "UTF-8");
-
-            Type type = new TypeToken<MaterialConfigWrapper>() {}.getType();
-            MaterialConfigWrapper wrapper = gson.fromJson(json, type);
-            if (wrapper != null && wrapper.material_templates != null) {
-                for (MaterialTemplate t : wrapper.material_templates) {
-                    materialTemplates.put(t.getMaterialId(), t);
-                }
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
-
-    private void loadConsumableTemplates() {
-        try {
-            InputStream is = context.getAssets().open("configs/consumable_config.json");
-            int size = is.available();
-            byte[] buffer = new byte[size];
-            is.read(buffer);
-            is.close();
-            String json = new String(buffer, "UTF-8");
-
-            Type type = new TypeToken<ConsumableConfigWrapper>() {}.getType();
-            ConsumableConfigWrapper wrapper = gson.fromJson(json, type);
-            if (wrapper != null && wrapper.consumable_templates != null) {
-                for (ConsumableTemplate t : wrapper.consumable_templates) {
-                    consumableTemplates.put(t.getConsumableId(), t);
-                }
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
-
-    private void loadGemTemplates() {
-        try {
-            InputStream is = context.getAssets().open("configs/gem_config.json");
-            int size = is.available();
-            byte[] buffer = new byte[size];
-            is.read(buffer);
-            is.close();
-            String json = new String(buffer, "UTF-8");
-
-            Type type = new TypeToken<GemConfigWrapper>() {}.getType();
-            GemConfigWrapper wrapper = gson.fromJson(json, type);
-            if (wrapper != null && wrapper.gem_templates != null) {
-                for (GemTemplate t : wrapper.gem_templates) {
-                    gemTemplates.put(t.getGemId(), t);
-                }
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
+            return AssetConfigLoader.readIndex(context, path, wrapperType, entries, id);
+        } catch (AssetConfigLoader.ConfigException e) {
+            Log.e("ItemManager", e.getMessage(), e);
+            return Collections.emptyMap();
         }
     }
 
