@@ -54,7 +54,7 @@ public class SaveManager {
     private SaveManager(Context context) {
         this.context = context.getApplicationContext();
         File saveRoot = new File(this.context.getFilesDir(), SAVE_DIR);
-        this.store = new SaveSlotStore(saveRoot.toPath(), codec);
+        this.store = new SaveSlotStore(saveRoot.toPath(), codec, this.context);
     }
 
     public static synchronized SaveManager getInstance(Context context) {
@@ -118,12 +118,12 @@ public class SaveManager {
         }
 
         try {
-            Character.SaveData saved = store.read(slotId);
+            SaveSlotStore.SavedCharacter saved = store.read(slotId);
             if (saved != null) {
-                meta.characterName = saved.character.name;
-                meta.level = saved.character.level;
-                meta.currentExp = saved.character.currentExp;
-                meta.expToNextLevel = saved.character.expToNextLevel;
+                meta.characterName = saved.character.getName();
+                meta.level = saved.character.getLevel();
+                meta.currentExp = saved.character.getCurrentExp();
+                meta.expToNextLevel = saved.character.getExpToNextLevel();
                 meta.timestamp = saved.timestamp;
                 meta.isEmpty = false;
             }
@@ -181,20 +181,18 @@ public class SaveManager {
     public synchronized Character loadGame(String slotId) {
         if (!isValidSlot(slotId)) return null;
         try {
-            Character.SaveData data = CompletableFuture.supplyAsync(() -> readSave(slotId), saveIo).join();
-            if (data == null) return null;
-            Character character = Character.fromSaveData(data.character, context);
-            if (character != null) {
-                playTimeSeconds = Math.max(0, data.playTimeSeconds);
-            }
-            return character;
+            SaveSlotStore.SavedCharacter saved =
+                    CompletableFuture.supplyAsync(() -> readSave(slotId), saveIo).join();
+            if (saved == null) return null;
+            playTimeSeconds = Math.max(0, saved.playTimeSeconds);
+            return saved.character;
         } catch (RuntimeException e) {
             Log.w(TAG, "Cannot load save in " + slotId, e);
             return null;
         }
     }
 
-    private Character.SaveData readSave(String slotId) {
+    private SaveSlotStore.SavedCharacter readSave(String slotId) {
         try {
             return store.read(slotId);
         } catch (IOException e) {

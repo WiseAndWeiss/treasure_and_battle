@@ -13,6 +13,9 @@ import com.example.treasure_and_battle.model.entity.Player;
 import com.example.treasure_and_battle.model.item.equip.EquipItem;
 import com.example.treasure_and_battle.model.item.equip.EquipSlot;
 import com.example.treasure_and_battle.model.profession.ProfessionType;
+import com.example.treasure_and_battle.model.skill.SkillEffectParams;
+import com.example.treasure_and_battle.skill.Skill;
+import com.example.treasure_and_battle.skill.SkillTree;
 import com.example.treasure_and_battle.affix.BaseAffix;
 
 import org.junit.Before;
@@ -23,6 +26,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -336,6 +340,97 @@ public class CharacterTest {
     }
 
     // ====================== 生成战斗实体 ======================
+
+    @Test
+    public void spendsPointsAndUnlocksWarriorTiersAtFiveAndFifteen() {
+        character.addSkillPoints(16);
+        SkillTree tree = character.getProfession().getActiveSkillTree();
+        assertEquals(0, tree.getUnlockedLayer());
+        assertFalse(tree.isUnlocked(1));
+        assertFalse(tree.isUnlocked(-1));
+        assertFalse(tree.isUnlocked(3));
+
+        assertTrue(character.upgradeSkill("slash"));
+        assertTrue(character.upgradeSkill("battle_stance"));
+        assertTrue(character.upgradeSkill("slash"));
+        assertTrue(character.upgradeSkill("slash"));
+        assertEquals(4, tree.getUsedPoints());
+        assertFalse(character.upgradeSkill("whirlwind_slash"));
+        assertEquals(12, character.getSkillPoints());
+        assertEquals(0, tree.getUnlockedLayer());
+
+        assertTrue(character.upgradeSkill("slash"));
+        assertEquals(5, tree.getUsedPoints());
+        assertEquals(1, tree.getUnlockedLayer());
+        assertFalse(character.upgradeSkill("firm_as_rock")); // Requires Whirlwind Slash.
+        assertEquals(11, character.getSkillPoints());
+        assertTrue(character.upgradeSkill("whirlwind_slash"));
+        assertTrue(character.upgradeSkill("firm_as_rock"));
+        assertTrue(character.upgradeSkill("slash"));
+        for (int i = 0; i < 4; i++) {
+            assertTrue(character.upgradeSkill("battle_stance"));
+        }
+        assertTrue(character.upgradeSkill("whirlwind_slash"));
+        assertTrue(character.upgradeSkill("whirlwind_slash"));
+        assertEquals(14, tree.getUsedPoints());
+        assertFalse(character.upgradeSkill("impenetrable"));
+        assertEquals(2, character.getSkillPoints());
+
+        assertTrue(character.upgradeSkill("whirlwind_slash"));
+        assertEquals(15, tree.getUsedPoints());
+        assertEquals(2, tree.getUnlockedLayer());
+        assertFalse(tree.isUnlocked(3));
+        assertTrue(character.upgradeSkill("impenetrable"));
+        assertEquals(0, character.getSkillPoints());
+        assertEquals(16, tree.getUsedPoints());
+
+        character.resetAllSkills();
+        assertEquals(16, character.getSkillPoints());
+        assertEquals(0, tree.getUsedPoints());
+        assertEquals(0, tree.getUnlockedLayer());
+        assertFalse(character.canUpgradeSkill("whirlwind_slash"));
+    }
+
+    @Test
+    public void rejectedUpgradesDoNotSpendPointsOrChangeRanks() {
+        SkillTree tree = character.getProfession().getActiveSkillTree();
+        assertFalse(character.upgradeSkill("slash"));
+        assertFalse(tree.isLearned("slash"));
+        assertEquals(0, tree.getUsedPoints());
+
+        character.addSkillPoints(7);
+        assertFalse(character.upgradeSkill("spell"));
+        assertFalse(character.upgradeSkill(null));
+        assertEquals(7, character.getSkillPoints());
+        for (int i = 0; i < 5; i++) {
+            assertTrue(character.upgradeSkill("slash"));
+        }
+        assertFalse(character.upgradeSkill("slash"));
+        assertEquals(5, tree.getLearnedSkill("slash").getLevel());
+        assertEquals(2, character.getSkillPoints());
+    }
+
+    @Test
+    public void invalidRankParametersLeaveTheLearnedSkillAndBalanceUnchanged() {
+        character.addSkillPoints(2);
+        assertTrue(character.upgradeSkill("slash"));
+        SkillTree tree = character.getProfession().getActiveSkillTree();
+        Skill slash = tree.getLearnedSkill("slash");
+        SkillEffectParams learnedEffect = slash.getEffectParams();
+        List<SkillEffectParams> templateEffects = slash.getTemplate().getEffectParamsList();
+
+        try {
+            slash.getTemplate().setEffectParamsList(Collections.emptyList());
+            assertFalse(character.upgradeSkill("slash"));
+            assertSame(slash, tree.getLearnedSkill("slash"));
+            assertEquals(1, slash.getLevel());
+            assertSame(learnedEffect, slash.getEffectParams());
+            assertEquals(1, character.getSkillPoints());
+            assertEquals(1, tree.getUsedPoints());
+        } finally {
+            slash.getTemplate().setEffectParamsList(templateEffects);
+        }
+    }
 
     @Test
     public void testGeneratePlayerAssignsOwner() {

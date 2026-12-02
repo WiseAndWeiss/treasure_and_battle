@@ -207,7 +207,20 @@ public class SkillManager {
             if (!treeIds.add(treeId) || !templateIds.add(template.getTemplateId())) {
                 throw new IllegalArgumentException("Duplicate skill tree ID: " + treeId);
             }
+            validateUnlockThresholds(template);
             validateSkillNodes(template);
+        }
+    }
+
+    private static void validateUnlockThresholds(SkillTreeTemplate template) {
+        List<Integer> thresholds = template.getUnlockLayerNeededPoints();
+        if (thresholds.get(0) != 0) {
+            throw new IllegalArgumentException("Starting skill tier must be unlocked: " + template.getSkillTreeId());
+        }
+        for (int i = 1; i < thresholds.size(); i++) {
+            if (thresholds.get(i) < thresholds.get(i - 1)) {
+                throw new IllegalArgumentException("Unsorted skill tier thresholds: " + template.getSkillTreeId());
+            }
         }
     }
 

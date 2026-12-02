@@ -107,8 +107,10 @@ public abstract class Skill {
         if (level < 0 || level > getMaxLevel()) {
             throw new IllegalArgumentException("Invalid skill level");
         }
+        SkillCostParams newCost = template.getCostParamsWithLevel(level);
+        SkillEffectParams newEffect = template.getEffectParamsWithLevel(level);
+        this.costParams = newCost;
+        this.effectParams = newEffect;
         this.level = level;
-        this.costParams = template.getCostParamsWithLevel(level);
-        this.effectParams = template.getEffectParamsWithLevel(level);
     };
 }

@@ -55,8 +55,8 @@ public class SkillTreeTemplate {
                 skillIds.add(skillNode.skillId);
         return skillIds;
     }
-    public int getLayerUnlockNeededPoints(int layer) {
-        return unlockLayerNeededPoints.get(layer-1);
+    public int getLayerUnlockNeededPoints(int layerIndex) {
+        return unlockLayerNeededPoints.get(layerIndex);
     }
     public int getLayerOfSkill(String skillId) {
         for (SkillNode skillNode : skillNodes)

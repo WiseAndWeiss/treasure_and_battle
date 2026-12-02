@@ -376,7 +376,7 @@ public class SkillFragment extends Fragment {
             int curLevel = learned != null ? learned.getLevel() : 0;
             int maxLevel = template.getMaxLevel();
 
-            boolean canUpgrade = character.getSkillPoints() > 0 && profession.canLevelUpSkill(skillId);
+            boolean canUpgrade = character.canUpgradeSkill(skillId);
 
             String levelDisplay = curLevel + "/" + maxLevel;
             String tags = buildTags(template);
@@ -418,24 +418,13 @@ public class SkillFragment extends Fragment {
         if (character == null) {
             return;
         }
-        Profession profession = character.getProfession();
-        if (profession == null) {
-            return;
-        }
         if (character.getSkillPoints() <= 0) {
             showFloatMsg("技能点不足");
             return;
         }
-        if (!profession.canLevelUpSkill(row.skillId)) {
+        if (!character.upgradeSkill(row.skillId)) {
             showFloatMsg("当前无法学习或升级该技能");
             return;
-        }
-        if (!profession.levelUpSkill(row.skillId)) {
-            showFloatMsg("升级失败");
-            return;
-        }
-        if (!SkillUiBridge.trySpendOneSkillPoint(character)) {
-            showFloatMsg("技能点扣减异常，请重进游戏");
         }
         showFloatMsg("已升级：" + row.name);
         refreshCharacterPanels();

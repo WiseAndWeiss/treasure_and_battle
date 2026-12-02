@@ -17,8 +17,6 @@ import com.example.treasure_and_battle.skill.active.ActiveSkill;
 import com.example.treasure_and_battle.skill.passive.PassiveSkill;
 import com.example.treasure_and_battle.utils.AttributeUtils;
 
-import com.example.treasure_and_battle.manager.skill.SkillManager;
-
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -176,6 +174,17 @@ public class Character {
         resetAllSkills();
         this.professionType = newProfessionType;
         this.profession = newProfession;
+    }
+
+    public boolean canUpgradeSkill(String skillId) {
+        return skillPoints > 0 && profession != null && profession.canLevelUpSkill(skillId);
+    }
+
+    /** Applies a successful rank change and its point debit together. */
+    public synchronized boolean upgradeSkill(String skillId) {
+        if (skillPoints <= 0 || profession == null || !profession.levelUpSkill(skillId)) return false;
+        skillPoints--;
+        return true;
     }
 
     public void resetAllSkills() {
@@ -403,7 +412,7 @@ public class Character {
     public static class SkillTreeData {
         public Map<String, Integer> learnedSkillLevels;
         public int usedPoints;
-        public int unlockedLayer;
+        public int unlockedLayer; // Kept on disk for existing readers. Restore derives this from ranks.
     }
 
     public static class CharacterData {
@@ -497,6 +506,10 @@ public class Character {
 
     public static Character fromSaveData(CharacterData cd, Context context) {
         if (cd == null) return null;
+        if (cd.baseMaxHp <= 0 || cd.baseMaxMp < 0 || cd.currentHp < 0 || cd.currentMp < 0
+                || cd.skillPoints < 0) {
+            throw new IllegalArgumentException("Invalid saved character resources");
+        }
 
         ProfessionType pt;
         try {
@@ -506,6 +519,9 @@ public class Character {
         }
 
         Character ch = new Character(cd.characterId, cd.name, pt, context);
+        if (ch.profession == null) {
+            throw new IllegalArgumentException("Unavailable saved profession: " + pt);
+        }
         ch.setLevel(cd.level);
         ch.setCurrentExp(cd.currentExp);
         ch.setExpToNextLevel(cd.expToNextLevel);
@@ -535,27 +551,15 @@ public class Character {
             }
         }
 
-        SkillManager sm = SkillManager.getInstance(context);
-        restoreSkillTree(sm, ch.profession.getActiveSkillTree(), cd.activeSkillTree);
-        restoreSkillTree(sm, ch.profession.getPassiveSkillTree(), cd.passiveSkillTree);
-        restoreSkillTree(sm, ch.profession.getEventSkillTree(), cd.eventSkillTree);
-
+        int activeRefund = restoreSkillTree(ch.profession.getActiveSkillTree(), cd.activeSkillTree);
+        int passiveRefund = restoreSkillTree(ch.profession.getPassiveSkillTree(), cd.passiveSkillTree);
+        int eventRefund = restoreSkillTree(ch.profession.getEventSkillTree(), cd.eventSkillTree);
+        int refund = Math.addExact(Math.addExact(activeRefund, passiveRefund), eventRefund);
+        ch.setSkillPoints(Math.addExact(ch.getSkillPoints(), refund));
         return ch;
     }
 
-    private static void restoreSkillTree(SkillManager sm, SkillTree tree, SkillTreeData data) {
-        if (tree == null || data == null || data.learnedSkillLevels == null) return;
-        List<Skill> restored = new ArrayList<>();
-        for (Map.Entry<String, Integer> e : data.learnedSkillLevels.entrySet()) {
-            String skillId = e.getKey();
-            int level = e.getValue();
-            if (sm.hasSkill(skillId) && level > 0) {
-                Skill skill = sm.createSkillBySkillId(skillId, level);
-                if (skill != null) {
-                    restored.add(skill);
-                }
-            }
-        }
-        tree.loadSavedState(restored, data.usedPoints, data.unlockedLayer);
+    private static int restoreSkillTree(SkillTree tree, SkillTreeData data) {
+        return data == null ? 0 : tree.restoreRanks(data.learnedSkillLevels, data.usedPoints);
     }
 }

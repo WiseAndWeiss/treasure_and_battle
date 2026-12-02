@@ -16,6 +16,8 @@ import com.example.treasure_and_battle.model.item.equip.EquipItem;
 import com.example.treasure_and_battle.model.item.equip.EquipSlot;
 import com.example.treasure_and_battle.model.item.material.MaterialItem;
 import com.example.treasure_and_battle.model.profession.ProfessionType;
+import com.example.treasure_and_battle.skill.SkillTree;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -423,6 +425,122 @@ public class SaveManagerTest {
         assertTrue(armor.getAffixes().get(0) instanceof EquipTriggerBuffAffixPercentHp);
         assertEquals("有备而来", armor.getAffixes().get(0).getAffixName());
         assertEquals(1, character.getProfession().getActiveSkillTree().getLearnedSkill("slash").getLevel());
+    }
+
+    @Test
+    public void migratesLegacyRanksWithoutReplayingOldUnlocks() throws Exception {
+        JsonObject legacy = readLegacyCharacterFixture();
+        JsonObject data = legacy.getAsJsonObject("character");
+        data.addProperty("skillPoints", 2);
+        JsonObject active = data.getAsJsonObject("activeSkillTree");
+        active.addProperty("usedPoints", 13);
+        active.addProperty("unlockedLayer", 3);
+        JsonObject ranks = active.getAsJsonObject("learnedSkillLevels");
+        ranks.addProperty("slash", 8);
+        ranks.addProperty("shield_strike", 2);
+        ranks.addProperty("retired_skill", 3);
+        Path path = slotPath("slot_0", "save.json");
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, legacy.toString());
+
+        Character loaded = saveManager.loadFromSlot(1);
+        assertNotNull(loaded);
+        SkillTree tree = loaded.getProfession().getActiveSkillTree();
+        assertEquals(5, tree.getLearnedSkill("slash").getLevel());
+        assertEquals(2, tree.getLearnedSkill("shield_strike").getLevel());
+        assertFalse(tree.isLearned("retired_skill"));
+        assertFalse(loaded.canUpgradeSkill("shield_strike"));
+        assertEquals(7, tree.getUsedPoints());
+        assertEquals(1, tree.getUnlockedLayer());
+        assertEquals(8, loaded.getSkillPoints());
+        assertEquals(legacy.toString(), Files.readString(path));
+
+        assertTrue(saveManager.saveToSlot(loaded, 1));
+        Character migrated = saveManager.loadFromSlot(1);
+        assertEquals(8, migrated.getSkillPoints()); // A second load grants no additional refund.
+        assertEquals(7, migrated.getProfession().getActiveSkillTree().getUsedPoints());
+        assertEquals(legacy.toString(), Files.readString(slotPath("slot_0", "save.json.bak")));
+    }
+
+    @Test
+    public void legacyRefundCannotMintPointsFromUnprovenSpend() throws Exception {
+        JsonObject legacy = readLegacyCharacterFixture();
+        JsonObject data = legacy.getAsJsonObject("character");
+        JsonObject active = data.getAsJsonObject("activeSkillTree");
+        JsonObject ranks = active.getAsJsonObject("learnedSkillLevels");
+        active.addProperty("usedPoints", 6);
+        ranks.addProperty("slash", 7);
+        ranks.addProperty("retired_skill", 20);
+        Path first = slotPath("slot_0", "save.json");
+        Files.createDirectories(first.getParent());
+        Files.writeString(first, legacy.toString());
+
+        Character partiallyProven = saveManager.loadFromSlot(1);
+        assertEquals(1, partiallyProven.getSkillPoints());
+        assertEquals(5, partiallyProven.getProfession().getActiveSkillTree().getUsedPoints());
+
+        active.addProperty("usedPoints", 999);
+        ranks.addProperty("slash", 1);
+        ranks.remove("retired_skill");
+        Path second = slotPath("slot_1", "save.json");
+        Files.createDirectories(second.getParent());
+        Files.writeString(second, legacy.toString());
+
+        Character phantomSpend = saveManager.loadFromSlot(2);
+        assertEquals(0, phantomSpend.getSkillPoints());
+        assertEquals(1, phantomSpend.getProfession().getActiveSkillTree().getUsedPoints());
+        assertEquals(0, phantomSpend.getProfession().getActiveSkillTree().getUnlockedLayer());
+    }
+
+    @Test
+    public void validJsonWithUnrestorableCharacterUsesThePlayableBackup() throws Exception {
+        Character first = createTestCharacter("有效备份", ProfessionType.WARRIOR, 2);
+        assertTrue(saveManager.saveToSlot(first, 1));
+        Character second = createTestCharacter("失效主档", ProfessionType.WARRIOR, 2);
+        assertTrue(saveManager.saveToSlot(second, 1));
+
+        Path primary = slotPath("slot_0", "save.json");
+        Path backup = slotPath("slot_0", "save.json.bak");
+        byte[] backupBefore = Files.readAllBytes(backup);
+        JsonObject invalid = JsonParser.parseString(Files.readString(primary)).getAsJsonObject();
+        invalid.getAsJsonObject("character").getAsJsonObject("activeSkillTree")
+                .getAsJsonObject("learnedSkillLevels").add("slash", JsonNull.INSTANCE);
+        Files.writeString(primary, invalid.toString());
+
+        assertEquals("有效备份", saveManager.getSlotMeta(1).characterName);
+        assertEquals("有效备份", saveManager.loadFromSlot(1).getName());
+        assertEquals(invalid.toString(), Files.readString(primary));
+        assertArrayEquals(backupBefore, Files.readAllBytes(backup));
+
+        // Recovery followed by a save must not rotate the unusable primary over the working backup.
+        assertTrue(saveManager.saveToSlot(second, 1));
+        assertEquals("失效主档", saveManager.loadFromSlot(1).getName());
+        assertArrayEquals(backupBefore, Files.readAllBytes(backup));
+    }
+
+    @Test
+    public void preservesFutureVersionBackupDuringOrdinaryRotation() throws Exception {
+        Character first = createTestCharacter("当前主档", ProfessionType.WARRIOR, 2);
+        assertTrue(saveManager.saveToSlot(first, 1));
+        Path primary = slotPath("slot_0", "save.json");
+        Path backup = slotPath("slot_0", "save.json.bak");
+        byte[] primaryBefore = Files.readAllBytes(primary);
+        JsonObject future = JsonParser.parseString(Files.readString(primary)).getAsJsonObject();
+        future.addProperty("version", 99);
+        Files.writeString(backup, future.toString());
+
+        assertEquals("当前主档", saveManager.loadFromSlot(1).getName());
+        assertFalse(saveManager.saveToSlot(createTestCharacter("后续版本", ProfessionType.MAGE, 1), 1));
+        assertArrayEquals(primaryBefore, Files.readAllBytes(primary));
+        assertEquals(future.toString(), Files.readString(backup));
+    }
+
+    private JsonObject readLegacyCharacterFixture() throws Exception {
+        try (InputStream fixture = getClass().getResourceAsStream("/saves/version-1.json")) {
+            assertNotNull(fixture);
+            return JsonParser.parseString(new String(fixture.readAllBytes(), StandardCharsets.UTF_8))
+                    .getAsJsonObject();
+        }
     }
 
     @Test

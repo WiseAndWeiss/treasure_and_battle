@@ -1,5 +1,6 @@
 package com.example.treasure_and_battle.manager.game;
 
+import android.content.Context;
 import android.util.Log;
 
 import com.example.treasure_and_battle.character.Character;
@@ -23,15 +24,17 @@ final class SaveSlotStore {
 
     private final Path root;
     private final SaveCodec codec;
+    private final Context context;
 
-    SaveSlotStore(Path root, SaveCodec codec) {
+    SaveSlotStore(Path root, SaveCodec codec, Context context) {
         this.root = root;
         this.codec = codec;
+        this.context = context;
     }
 
-    synchronized Character.SaveData read(String slotId) throws IOException {
+    synchronized SavedCharacter read(String slotId) throws IOException {
         Snapshot snapshot = readLatest(root.resolve(slotId));
-        return snapshot == null ? null : snapshot.data;
+        return snapshot == null ? null : snapshot.savedCharacter;
     }
 
     /**
@@ -39,11 +42,14 @@ final class SaveSlotStore {
      * it has a readable backup. A save from an unsupported version always blocks replacement.
      */
     synchronized void write(String slotId, byte[] bytes) throws IOException {
+        decodeSnapshot(bytes, false);
         Path slot = root.resolve(slotId);
         Files.createDirectories(slot);
         Snapshot current = readLatest(slot);
         if (current != null && !current.backup) {
-            replaceAtomically(slot.resolve(BACKUP_FILE), current.bytes);
+            Path backup = slot.resolve(BACKUP_FILE);
+            protectUnsupportedBackup(backup);
+            replaceAtomically(backup, current.bytes);
         }
         replaceAtomically(slot.resolve(SAVE_FILE), bytes);
     }
@@ -88,7 +94,28 @@ final class SaveSlotStore {
         } catch (NoSuchFileException e) {
             return null;
         }
-        return new Snapshot(bytes, codec.decode(bytes), backup);
+        return decodeSnapshot(bytes, backup);
+    }
+
+    private Snapshot decodeSnapshot(byte[] bytes, boolean backup) {
+        Character.SaveData data = codec.decode(bytes);
+        try {
+            Character character = Character.fromSaveData(data.character, context);
+            if (character == null) throw new IllegalArgumentException("Saved character is missing");
+            return new Snapshot(bytes, new SavedCharacter(character, data.timestamp, data.playTimeSeconds), backup);
+        } catch (RuntimeException e) {
+            throw new JsonParseException("Saved character cannot be restored", e);
+        }
+    }
+
+    private void protectUnsupportedBackup(Path path) throws IOException {
+        try {
+            codec.decode(Files.readAllBytes(path));
+        } catch (SaveCodec.UnsupportedVersionException e) {
+            throw e;
+        } catch (NoSuchFileException | JsonParseException ignored) {
+            // A missing or corrupt backup can be replaced by the verified primary.
+        }
     }
 
     private static void replaceAtomically(Path destination, byte[] bytes) throws IOException {
@@ -105,14 +132,26 @@ final class SaveSlotStore {
         }
     }
 
+    static final class SavedCharacter {
+        final Character character;
+        final long timestamp;
+        final long playTimeSeconds;
+
+        SavedCharacter(Character character, long timestamp, long playTimeSeconds) {
+            this.character = character;
+            this.timestamp = timestamp;
+            this.playTimeSeconds = playTimeSeconds;
+        }
+    }
+
     private static final class Snapshot {
         final byte[] bytes;
-        final Character.SaveData data;
+        final SavedCharacter savedCharacter;
         final boolean backup;
 
-        Snapshot(byte[] bytes, Character.SaveData data, boolean backup) {
+        Snapshot(byte[] bytes, SavedCharacter savedCharacter, boolean backup) {
             this.bytes = bytes;
-            this.data = data;
+            this.savedCharacter = savedCharacter;
             this.backup = backup;
         }
     }
