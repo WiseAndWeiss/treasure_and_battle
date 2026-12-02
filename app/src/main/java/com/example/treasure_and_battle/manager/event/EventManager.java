@@ -16,6 +16,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Random;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 
@@ -234,11 +235,16 @@ public final class EventManager {
     }
 
     private void updateEvent(MapEvent event, EventConfig.EventItem definition, EventConfig.EventSubItem action) {
+        updateEvent(event, definition, action, guardFor(definition.category(), action));
+    }
+
+    private void updateEvent(MapEvent event, EventConfig.EventItem definition, EventConfig.EventSubItem action,
+                             int guardTemplateId) {
         event.definition = definition;
         event.action = action;
         event.createdAt = clock.getAsLong();
         event.battlePreview = Collections.emptyList();
-        event.guardTemplateId = guardFor(definition.category(), action);
+        event.guardTemplateId = guardTemplateId;
     }
 
     private int guardFor(EventType type, EventConfig.EventSubItem action) {
@@ -313,6 +319,11 @@ public final class EventManager {
     }
 
     public String revealUnknownEvent() {
+        return revealUnknownEvent(() -> true);
+    }
+
+    /** A paid reveal authorizes the charge only when an unexpired marker can change. */
+    public String revealUnknownEvent(BooleanSupplier authorize) {
         removeExpiredEvents();
         List<MapEvent> unknown = new ArrayList<>();
         for (MapEvent event : events) {
@@ -323,7 +334,9 @@ public final class EventManager {
         EventConfig.EventItem definition = definitionFor(EventRules.revealCategory(random));
         if (definition == null) return "占卜出现误差，未能揭示事件。";
         EventConfig.EventSubItem action = chooseAction(definition);
-        updateEvent(target, definition, action);
+        int guardTemplateId = guardFor(definition.category(), action);
+        if (!authorize.getAsBoolean()) return "你的金币不足，无法支付占卜费用。";
+        updateEvent(target, definition, action, guardTemplateId);
         return "占卜成功！一个未知事件被揭示为：" + (action == null ? target.type() : action.getName());
     }
 

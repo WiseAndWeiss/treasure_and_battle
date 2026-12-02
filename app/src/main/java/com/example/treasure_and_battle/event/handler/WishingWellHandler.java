@@ -10,23 +10,30 @@ import com.example.treasure_and_battle.event.NeutralEventResolver;
  */
 public class WishingWellHandler extends BaseEventHandler {
 
-    private int wishingRound = 0;
-    private String lastWishResult;
+    public static final class State {
+        private int round;
+        private String lastResult;
+    }
+
+    private final State state;
 
     public WishingWellHandler(EventUICallback ui) {
+        this(ui, new State());
+    }
+
+    public WishingWellHandler(EventUICallback ui, State state) {
         super(ui);
+        this.state = state;
     }
 
     @Override
     public void build() {
         ui.clearButtons();
         Character ch = ui.getCharacter();
-        int coins = NeutralEventResolver.getWishingCost(wishingRound);
+        int round = state.round;
+        int coins = NeutralEventResolver.getWishingCost(round);
 
-        if (lastWishResult != null && !lastWishResult.isEmpty()) {
-            ui.addInfoText(lastWishResult);
-            lastWishResult = null;
-        }
+        if (state.lastResult != null) ui.addInfoText(state.lastResult);
 
         if (ch.getGold() < coins) {
             ui.addButton("金币不足" + coins + "，无法继续许愿", 0xFF888888, v -> {});
@@ -35,16 +42,16 @@ public class WishingWellHandler extends BaseEventHandler {
                 ui.switchToForwardButton();
             });
         } else {
-            ui.addButton("投入" + coins + "金币许愿（第" + (wishingRound + 1) + "次）", 0xFF448AFF, v -> {
-                if (!ch.spendGold(coins)) return;
-                NeutralEventResolver.WishingResult r = NeutralEventResolver.resolveWishingWellWish(ch, ui.getContext(), wishingRound, coins);
+            ui.addButton("投入" + coins + "金币许愿（第" + (round + 1) + "次）", 0xFF448AFF, v -> {
+                if (state.round != round || !ch.spendGold(coins)) return;
+                NeutralEventResolver.WishingResult r = NeutralEventResolver.resolveWishingWellWish(ch, ui.getContext(), round, coins);
                 if (r.rarity == null) {
-                    lastWishResult = "水面泛起涟漪，什么都没发生...\n（当前金币：" + r.currentGold + "）";
+                    state.lastResult = "水面泛起涟漪，什么都没发生...\n（当前金币：" + r.currentGold + "）";
                 } else {
-                    lastWishResult = "古井涌出" + r.rarityDisplay + "光芒！\n 获得：" + r.rewardName + "（" + r.rarityDisplay + "）"
+                    state.lastResult = "古井涌出" + r.rarityDisplay + "光芒！\n 获得：" + r.rewardName + "（" + r.rarityDisplay + "）"
                             + (r.added ? "" : "\n 但背包已满！") + "\n（当前金币：" + r.currentGold + "）";
                 }
-                wishingRound++;
+                state.round++;
                 build();
             });
             ui.addButton("离开古井", 0xFF888888, v -> {

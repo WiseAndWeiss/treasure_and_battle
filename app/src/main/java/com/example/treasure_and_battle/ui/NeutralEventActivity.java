@@ -18,6 +18,8 @@ import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.lifecycle.ViewModel;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.example.treasure_and_battle.R;
@@ -59,11 +61,23 @@ public class NeutralEventActivity extends AppCompatActivity {
 
     private BaseEventHandler currentHandler;
     private EncounterRequest pendingEncounter;
+    private String settledResult;
+    private EventProgress progress;
+
+    /** Keeps uncommitted rolls and multi-step progress across view recreation without retaining views. */
+    public static final class EventProgress extends ViewModel {
+        private final CaveTreasureHandler.State cave = new CaveTreasureHandler.State();
+        private final ChestHandler.State chest = new ChestHandler.State();
+        private final TravelerHandler.State traveler = new TravelerHandler.State();
+        private final WishingWellHandler.State well = new WishingWellHandler.State();
+        private final EquipmentReforgeHandler.State reforge = new EquipmentReforgeHandler.State();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_neutral_event);
+        progress = new ViewModelProvider(this).get(EventProgress.class);
 
         btnContinue = findViewById(R.id.btn_continue);
         btnContinue.setOnClickListener(v -> finish());
@@ -87,10 +101,14 @@ public class NeutralEventActivity extends AppCompatActivity {
         loadEventBorder();
         if (savedInstanceState != null) {
             pendingEncounter = EncounterNavigation.read(savedInstanceState.getParcelable(PENDING_ENCOUNTER));
+            settledResult = savedInstanceState.getString(PENDING_RESULT);
         }
         if (pendingEncounter != null) {
-            showResult(savedInstanceState.getString(PENDING_RESULT, ""));
+            showResult(settledResult == null ? "" : settledResult);
             switchToBattleButton(pendingEncounter);
+        } else if (settledResult != null) {
+            showResult(settledResult);
+            switchToForwardButton();
         } else {
             buildActionButtons();
         }
@@ -101,17 +119,17 @@ public class NeutralEventActivity extends AppCompatActivity {
         super.onSaveInstanceState(outState);
         if (pendingEncounter != null) {
             outState.putParcelable(PENDING_ENCOUNTER, EncounterNavigation.write(new Intent(), pendingEncounter));
-            outState.putString(PENDING_RESULT, tvResult.getText().toString());
         }
+        if (settledResult != null) outState.putString(PENDING_RESULT, settledResult);
     }
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
         if (currentHandler != null) {
             currentHandler.dispose();
             currentHandler = null;
         }
+        super.onDestroy();
     }
 
     private static final java.util.Set<String> MERCHANT_KEYS = new java.util.HashSet<>(
@@ -209,7 +227,7 @@ public class NeutralEventActivity extends AppCompatActivity {
                 break;
 
             case "traveler":
-                currentHandler = new TravelerHandler(new ActivityUICallback());
+                currentHandler = new TravelerHandler(new ActivityUICallback(), progress.traveler);
                 currentHandler.build();
                 break;
 
@@ -229,7 +247,7 @@ public class NeutralEventActivity extends AppCompatActivity {
                 break;
 
             case "cave_treasure":
-                currentHandler = new CaveTreasureHandler(new ActivityUICallback());
+                currentHandler = new CaveTreasureHandler(new ActivityUICallback(), progress.cave);
                 currentHandler.build();
                 break;
 
@@ -239,12 +257,12 @@ public class NeutralEventActivity extends AppCompatActivity {
                 break;
 
             case "chest":
-                currentHandler = new ChestHandler(new ActivityUICallback());
+                currentHandler = new ChestHandler(new ActivityUICallback(), progress.chest);
                 currentHandler.build();
                 break;
 
             case "equipment_reforge":
-                currentHandler = new EquipmentReforgeHandler(new ActivityUICallback());
+                currentHandler = new EquipmentReforgeHandler(new ActivityUICallback(), progress.reforge);
                 currentHandler.build();
                 break;
 
@@ -269,7 +287,7 @@ public class NeutralEventActivity extends AppCompatActivity {
                 break;
 
             case "wishing_well":
-                currentHandler = new WishingWellHandler(new ActivityUICallback());
+                currentHandler = new WishingWellHandler(new ActivityUICallback(), progress.well);
                 currentHandler.build();
                 break;
 
@@ -307,7 +325,11 @@ public class NeutralEventActivity extends AppCompatActivity {
         int margin = dpToPx(4);
         params.setMargins(0, margin, 0, margin);
         btn.setLayoutParams(params);
-        btn.setOnClickListener(listener);
+        btn.setOnClickListener(clicked -> {
+            if (settledResult == null && !isFinishing() && !isDestroyed() && clicked.getParent() == llActionArea) {
+                listener.onClick(clicked);
+            }
+        });
 
         llActionArea.addView(btn);
         return btn;
@@ -323,6 +345,7 @@ public class NeutralEventActivity extends AppCompatActivity {
     }
 
     private void showResult(String text) {
+        settledResult = text;
         llActionArea.setVisibility(View.GONE);
         tvResult.setText(text);
         llResultArea.setVisibility(View.VISIBLE);

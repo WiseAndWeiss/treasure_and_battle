@@ -1,127 +1,121 @@
 package com.example.treasure_and_battle.event.handler;
 
-import android.view.View;
-
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.event.EventUICallback;
 import com.example.treasure_and_battle.event.NeutralEventResolver;
+import com.example.treasure_and_battle.event.NeutralEventResolver.CavePlan;
+import com.example.treasure_and_battle.event.NeutralEventResolver.CaveSettlement;
 
-/**
- * 洞穴宝藏 — 5步状态机，逐步探索洞穴并获取宝物，最终可能遭遇战斗。
- * State: caveStep (0-3), caveHpLoss[4], caveItemDesc[2]
- */
+import java.util.ArrayList;
+import java.util.List;
+
+/** Renders the current cave step and advances it only after a confirmed settlement. */
 public class CaveTreasureHandler extends BaseEventHandler {
 
-    private int caveStep = 0;
-    private final int[] caveHpLoss = new int[4];
-    private final String[] caveItemDesc = new String[2];
+    /** Retained by the event session so rebuilding the view cannot reroll or replay a step. */
+    public static final class State {
+        private int step;
+        private int totalHpLoss;
+        private final List<String> rewards = new ArrayList<>();
+        private CavePlan pending;
+        private boolean finished;
+    }
+
+    private final State state;
 
     public CaveTreasureHandler(EventUICallback ui) {
+        this(ui, new State());
+    }
+
+    public CaveTreasureHandler(EventUICallback ui, State state) {
         super(ui);
+        this.state = state;
     }
 
     @Override
     public void build() {
         ui.clearButtons();
-        Character ch = ui.getCharacter();
+        if (state.finished) return;
 
-        String btn1Text;
-        View.OnClickListener btn1Listener;
-        int btn1Color = 0xFFFF9800;
+        Character character = ui.getCharacter();
+        if (state.pending == null) {
+            state.pending = NeutralEventResolver.planCaveStep(state.step, character, ui.getContext());
+        }
+        CavePlan plan = state.pending;
+        if (state.step == 3) {
+            renderFinalStep(character, plan);
+            return;
+        }
 
-        if (caveStep < 3) {
-            NeutralEventResolver.CaveTreasureStepResult stepResult =
-                    NeutralEventResolver.resolveCaveTreasureStep(caveStep, ch, ui.getContext());
-            caveHpLoss[caveStep] = stepResult.hpLoss;
-
-            if (caveStep == 0) {
-                caveItemDesc[0] = stepResult.itemDisplayName;
-                if (ch.getCurrentHp() <= stepResult.hpLoss) {
-                    btn1Text = "血量太低，你已经无法继续往前走了";
-                    btn1Color = 0xFF888888;
-                    btn1Listener = v -> {};
-                } else {
-                    btn1Text = "你不小心擦破了皮肤，但是你找到了一件宝物（-"
-                            + stepResult.hpLoss + "点生命，获得" + stepResult.itemDisplayName + "）";
-                    btn1Listener = v -> {
-                        NeutralEventResolver.applyCaveHpLoss(ch, stepResult.hpLoss);
-                        caveStep = 1;
-                        build();
-                    };
-                }
-            } else if (caveStep == 1) {
-                caveItemDesc[1] = stepResult.itemDisplayName;
-                if (ch.getCurrentHp() <= stepResult.hpLoss) {
-                    btn1Text = "血量太低，你已经无法继续往前走了";
-                    btn1Color = 0xFF888888;
-                    btn1Listener = v -> {};
-                } else {
-                    btn1Text = "你进一步深入探索，虽然受了点伤，但是你找到了一件宝物（-"
-                            + stepResult.hpLoss + "点生命，获得" + stepResult.itemDisplayName + "）";
-                    btn1Listener = v -> {
-                        NeutralEventResolver.applyCaveHpLoss(ch, stepResult.hpLoss);
-                        caveStep = 2;
-                        build();
-                    };
-                }
-            } else { // caveStep == 2
-                if (ch.getCurrentHp() <= stepResult.hpLoss) {
-                    btn1Text = "血量太低，你已经无法继续往前走了";
-                    btn1Color = 0xFF888888;
-                    btn1Listener = v -> {};
-                } else {
-                    btn1Text = "你即将走到洞穴最深处，但仍坚持继续探索（-"
-                            + stepResult.hpLoss + "点生命）";
-                    btn1Listener = v -> {
-                        NeutralEventResolver.applyCaveHpLoss(ch, stepResult.hpLoss);
-                        caveStep = 3;
-                        build();
-                    };
-                }
-            }
+        if (character.getCurrentHp() <= plan.hpLoss) {
+            ui.addButton("血量太低，你已经无法继续往前走了", 0xFF888888, v -> {}).setEnabled(false);
         } else {
-            NeutralEventResolver.CaveTreasureStepResult stepResult =
-                    NeutralEventResolver.resolveCaveTreasureStep(3, ch, ui.getContext());
-
-            if (stepResult.encounter != null) {
-                btn1Text = "洞穴里有一只猛兽，你被迫与它战斗！";
-                btn1Color = 0xFFE53935;
-                btn1Listener = v -> ui.launchBattle(stepResult.encounter);
-            } else {
-                String bonusDisplay = stepResult.bonusItemName;
-                btn1Text = "你找到了不知谁遗弃的珠宝，你发财了！（金币+" + stepResult.goldFound
-                        + "，获得" + bonusDisplay + "）";
-                btn1Color = 0xFF4CAF50;
-                final String finalText = btn1Text;
-                btn1Listener = v -> {
-                    ui.showResult(finalText);
-                    ui.switchToForwardButton();
-                };
+            String message = state.step == 0 ? "你擦破了皮肤，发现了一件宝物"
+                    : state.step == 1 ? "你受了点伤，又发现了一件宝物"
+                    : "你即将走到洞穴最深处";
+            String reward = plan.reward == null ? "" : "，获得" + plan.reward.getName();
+            ui.addButton(message + "（-" + plan.hpLoss + "点生命" + reward + "）",
+                    0xFFFF9800, v -> confirm(character, plan));
+        }
+        ui.addButton("你感到害怕，选择离开", 0xFF888888, v -> {
+            if (state.finished) return;
+            StringBuilder summary = new StringBuilder("你感到害怕，转身离开了洞穴。");
+            if (!state.rewards.isEmpty()) {
+                summary.append("\n\n本次探险获得：");
+                for (String reward : state.rewards) summary.append("\n· ").append(reward);
             }
-        }
+            if (state.totalHpLoss > 0) summary.append("\n共损失生命：").append(state.totalHpLoss).append("点");
+            finish(summary.toString());
+        });
+    }
 
-        ui.addButton(btn1Text, btn1Color, btn1Listener);
-        if (caveStep < 3) {
-            ui.addButton("你感到害怕，选择离开", 0xFF888888, v -> {
-                StringBuilder sb = new StringBuilder("你感到害怕，转身离开了洞穴。\n\n");
-                if (caveStep >= 1) {
-                    sb.append("本次探险获得：\n");
-                    sb.append("· ").append(caveItemDesc[0]).append("\n");
-                }
-                if (caveStep >= 2) {
-                    sb.append("· ").append(caveItemDesc[1]).append("\n");
-                }
-                if (caveStep >= 1) {
-                    int totalHp = caveHpLoss[0];
-                    if (caveStep >= 2) totalHp += caveHpLoss[1];
-                    if (caveStep >= 3) totalHp += caveHpLoss[2];
-                    sb.append("\n共损失生命：" + totalHp + "点");
-                } else {
-                    sb.append("你什么都没得到。");
-                }
-                ui.showResult(sb.toString());
-                ui.switchToForwardButton();
+    private void renderFinalStep(Character character, CavePlan plan) {
+        if (plan.encounter != null) {
+            ui.addButton("洞穴里有一只猛兽，你被迫与它战斗！", 0xFFE53935, v -> {
+                if (state.finished || state.pending != plan) return;
+                state.finished = true;
+                ui.launchBattle(plan.encounter);
             });
+        } else {
+            String reward = plan.reward == null ? "" : "，获得" + plan.reward.getName();
+            ui.addButton("领取洞穴宝藏（金币+" + plan.gold + reward + "）",
+                    0xFF4CAF50, v -> confirm(character, plan));
         }
+    }
+
+    private void confirm(Character character, CavePlan plan) {
+        if (state.finished || state.pending != plan) return;
+        CaveSettlement result = NeutralEventResolver.settleCaveStep(character, plan);
+        switch (result) {
+            case APPLIED:
+                if (state.step == 3) {
+                    String reward = plan.reward == null ? "" : "，获得" + plan.reward.getName();
+                    finish("你找到了埋藏的宝藏！（金币+" + plan.gold + reward + "）");
+                } else {
+                    state.totalHpLoss += plan.hpLoss;
+                    if (plan.reward != null) state.rewards.add(plan.reward.getName());
+                    state.step++;
+                    state.pending = null;
+                    build();
+                }
+                break;
+            case LOW_HP:
+                build();
+                break;
+            case BAG_FULL:
+                finish("背包空间不足，未能拾取宝物。");
+                break;
+            case GOLD_OVERFLOW:
+                finish("金币已达上限，无法领取洞穴宝藏。");
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void finish(String summary) {
+        state.finished = true;
+        ui.showResult(summary);
+        ui.switchToForwardButton();
     }
 }

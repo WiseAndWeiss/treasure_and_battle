@@ -23,11 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
-/**
- * Stateless utility class containing all pure business logic for neutral events.
- * The Activity calls these methods and handles UI rendering (buttons, dialogs, intents).
- * Context is required only for manager singletons (ItemManager, EquipmentManager, etc.).
- */
+/** Resolves event plans and applies their confirmed changes to the current character. */
 public class NeutralEventResolver {
 
     /** Fibonacci-like wishing costs per round */
@@ -52,23 +48,22 @@ public class NeutralEventResolver {
         public boolean alreadyFull;
     }
 
-    public static class CaveTreasureStepResult {
-        public int step;
-        public int hpLoss;
-        /** Generated item, or null if none */
-        public Item generatedItem;
-        /** Display name for the generated item (may include "背包已满" suffix) */
-        public String itemDisplayName;
-        /** True if the item was successfully added to bag */
-        public boolean itemAdded;
+    public enum CaveSettlement { APPLIED, LOW_HP, BAG_FULL, GOLD_OVERFLOW, ALREADY_APPLIED }
 
-        // Step 3 specific
-        public EncounterRequest encounter;
-        public boolean isTreasure;
-        public int goldFound;
-        public Item bonusItem;
-        public String bonusItemName;
-        public boolean bonusItemAdded;
+    /** One rolled outcome per cave step. Rendering this plan never changes the character. */
+    public static final class CavePlan {
+        public final int hpLoss;
+        public final Item reward;
+        public final int gold;
+        public final EncounterRequest encounter;
+        private boolean applied;
+
+        private CavePlan(int hpLoss, Item reward, int gold, EncounterRequest encounter) {
+            this.hpLoss = hpLoss;
+            this.reward = reward;
+            this.gold = gold;
+            this.encounter = encounter;
+        }
     }
 
     public static class ChestRollResult {
@@ -108,12 +103,16 @@ public class NeutralEventResolver {
     public static class TravelerRequestResult {
         public boolean hasEligibleItems;
         public Item matchedItem;
+        private int bagSlot;
+        private boolean fulfilled;
         public int requiredRarityId;
         public ItemType requiredType;
         public String requestDesc;
     }
 
     public static class TravelerRewardResult {
+        public boolean success;
+        public String errorMessage;
         public int goldReward;
         public String itemName;
         public int currentGold;
@@ -211,96 +210,65 @@ public class NeutralEventResolver {
         return result;
     }
 
-    /**
-     * Execute one step of cave treasure exploration.
-     * Steps 0-2 generate items and calculate HP loss; step 3 is the final encounter.
-     */
-    public static CaveTreasureStepResult resolveCaveTreasureStep(int step, Character ch, Context ctx) {
-        CaveTreasureStepResult result = new CaveTreasureStepResult();
-        result.step = step;
-        ItemManager im = ItemManager.getInstance(ctx);
-        EquipmentManager em = EquipmentManager.getInstance(ctx);
+    /** Prepares a stable roll for the current cave step without applying the outcome. */
+    public static CavePlan planCaveStep(int step, Character character, Context context) {
+        if (step < 0 || step > 3) throw new IllegalArgumentException("Invalid cave step");
+        if (step == 2) {
+            int hpLoss = (AttributeUtils.calculateCharacterAttributes(character).maxHp + 5) / 6;
+            return new CavePlan(hpLoss, null, 0, null);
+        }
 
-        int equipLevel = ch.getLevel() + RandomUtils.getRandomInt(-3, 3);
-        equipLevel = Math.max(1, equipLevel);
+        int level = Math.max(1, character.getLevel() + RandomUtils.getRandomInt(-3, 3));
+        if (step < 2) {
+            boolean entrance = step == 0;
+            int hpLoss = entrance ? (character.getCurrentHp() + 9) / 10
+                    : (AttributeUtils.calculateCharacterAttributes(character).maxHp + 7) / 8;
+            Rarity rarity = entrance
+                    ? (Math.random() < 0.5 ? Rarity.COMMON : Rarity.UNCOMMON)
+                    : (Math.random() < 0.6 ? Rarity.UNCOMMON : Rarity.RARE);
+            return new CavePlan(hpLoss, caveReward(context, level, rarity, false), 0, null);
+        }
 
-        if (step == 0) {
-            result.hpLoss = (ch.getCurrentHp() + 9) / 10;
-            Rarity r = Math.random() < 0.5 ? Rarity.COMMON : Rarity.UNCOMMON;
-            if (Math.random() < 0.4) {
-                result.generatedItem = em.generateEquip(em.getRandomTemplateId(), equipLevel, r);
-            } else {
-                result.generatedItem = im.getRandomConsumableByRarity(r);
-                if (result.generatedItem == null) result.generatedItem = im.getRandomGemByRarity(r);
-            }
-            result.itemDisplayName = result.generatedItem != null ? result.generatedItem.getName() : "一件宝物";
-            if (result.generatedItem != null) {
-                result.itemAdded = InventoryManager.addItem(ch.getBagItems(), result.generatedItem);
-                if (!result.itemAdded) {
-                    result.itemDisplayName = result.generatedItem.getName() + "（背包已满，未能获得）";
-                    result.generatedItem = null;
-                }
-            }
-        } else if (step == 1) {
-            result.hpLoss = (AttributeUtils.calculateCharacterAttributes(ch).maxHp + 7) / 8;
-            Rarity r = Math.random() < 0.6 ? Rarity.UNCOMMON : Rarity.RARE;
-            if (Math.random() < 0.4) {
-                result.generatedItem = em.generateEquip(em.getRandomTemplateId(), equipLevel, r);
-            } else {
-                result.generatedItem = im.getRandomConsumableByRarity(r);
-                if (result.generatedItem == null) result.generatedItem = im.getRandomGemByRarity(r);
-            }
-            result.itemDisplayName = result.generatedItem != null ? result.generatedItem.getName() : "一件宝物";
-            if (result.generatedItem != null) {
-                result.itemAdded = InventoryManager.addItem(ch.getBagItems(), result.generatedItem);
-                if (!result.itemAdded) {
-                    result.itemDisplayName = result.generatedItem.getName() + "（背包已满，未能获得）";
-                    result.generatedItem = null;
-                }
-            }
-        } else if (step == 2) {
-            result.hpLoss = (AttributeUtils.calculateCharacterAttributes(ch).maxHp + 5) / 6;
-        } else {
-            int roll = (int) (Math.random() * 2);
-            if (roll == 0) {
-                MonsterManager monsters = MonsterManager.getInstance(ctx);
-                int templateId = monsters.pickRandomMonsterTemplateId(
-                        new int[]{Rarity.RARE.getId(), Rarity.EPIC.getId()},
-                        new String[]{"BANDIT", "CULTIST"}, new Random());
-                if (templateId == 0) templateId = monsters.pickRandomMonsterTemplateId(new Random());
-                if (templateId > 0) {
-                    result.encounter = EncounterRequest.single(templateId, BattleContext.SurpriseDirection.NONE);
-                }
-            }
-            if (result.encounter == null) {
-                result.isTreasure = true;
-                result.goldFound = 500 + (int) (Math.random() * 1001);
-                ch.addGold(result.goldFound);
-                Rarity r = Math.random() < 0.5 ? Rarity.RARE : Rarity.EPIC;
-                if (Math.random() < 0.4) {
-                    result.bonusItem = em.generateEquip(em.getRandomTemplateId(), equipLevel, r);
-                } else {
-                    result.bonusItem = im.getRandomGemByRarity(r);
-                    if (result.bonusItem == null) result.bonusItem = im.getRandomConsumableByRarity(r);
-                }
-                result.bonusItemName = result.bonusItem != null ? result.bonusItem.getName() : "一份神秘的战利品";
-                if (result.bonusItem != null) {
-                    result.bonusItemAdded = InventoryManager.addItem(ch.getBagItems(), result.bonusItem);
-                    if (!result.bonusItemAdded) {
-                        result.bonusItemName = result.bonusItem.getName() + "（背包已满，未能获得）";
-                        result.bonusItem = null;
-                    }
-                }
+        Random random = new Random();
+        if (random.nextBoolean()) {
+            MonsterManager monsters = MonsterManager.getInstance(context);
+            int templateId = monsters.pickRandomMonsterTemplateId(
+                    new int[]{Rarity.RARE.getId(), Rarity.EPIC.getId()},
+                    new String[]{"BANDIT", "CULTIST"}, random);
+            if (templateId == 0) templateId = monsters.pickRandomMonsterTemplateId(random);
+            if (templateId > 0) {
+                EncounterRequest encounter = EncounterRequest.single(templateId, BattleContext.SurpriseDirection.NONE);
+                return new CavePlan(0, null, 0, encounter);
             }
         }
-        return result;
+        int gold = 500 + random.nextInt(1001);
+        Rarity rarity = random.nextBoolean() ? Rarity.RARE : Rarity.EPIC;
+        return new CavePlan(0, caveReward(context, level, rarity, true), gold, null);
     }
 
-    /**
-     * Apply HP loss from cave treasure exploration step.
-     */
-    public static void applyCaveHpLoss(Character ch, int hpLoss) {
-        ch.setCurrentHp(Math.max(1, ch.getCurrentHp() - hpLoss));
+    private static Item caveReward(Context context, int level, Rarity rarity, boolean treasureRoom) {
+        if (Math.random() < 0.4) {
+            EquipmentManager equipment = EquipmentManager.getInstance(context);
+            return equipment.generateEquip(equipment.getRandomTemplateId(), level, rarity);
+        }
+        ItemManager items = ItemManager.getInstance(context);
+        Item first = treasureRoom ? items.getRandomGemByRarity(rarity) : items.getRandomConsumableByRarity(rarity);
+        if (first != null) return first;
+        return treasureRoom ? items.getRandomConsumableByRarity(rarity) : items.getRandomGemByRarity(rarity);
+    }
+
+    /** The game thread applies the reward and HP/gold outcome once, after all checks pass. */
+    public static CaveSettlement settleCaveStep(Character character, CavePlan plan) {
+        if (plan.applied) return CaveSettlement.ALREADY_APPLIED;
+        if (plan.hpLoss > 0 && character.getCurrentHp() <= plan.hpLoss) return CaveSettlement.LOW_HP;
+        if ((long) character.getGold() + plan.gold > Integer.MAX_VALUE) return CaveSettlement.GOLD_OVERFLOW;
+        if (plan.reward != null && !InventoryManager.addItem(character.getBagItems(), plan.reward)) {
+            return CaveSettlement.BAG_FULL;
+        }
+        if (plan.hpLoss > 0) character.setCurrentHp(character.getCurrentHp() - plan.hpLoss);
+        if (plan.gold > 0) character.addGold(plan.gold);
+        plan.applied = true;
+        return CaveSettlement.APPLIED;
     }
 
     /**
@@ -449,22 +417,18 @@ public class NeutralEventResolver {
         TravelerRequestResult result = new TravelerRequestResult();
         List<Item> bag = ch.getBagItems();
 
-        List<Item> eligibleItems = new ArrayList<>();
-        ItemType[] allowedTypes = {ItemType.EQUIPMENT, ItemType.CONSUMABLE, ItemType.GEM};
-        java.util.Set<ItemType> allowedSet = new java.util.HashSet<>(java.util.Arrays.asList(allowedTypes));
-        for (Item item : bag) {
-            if (item != null && allowedSet.contains(item.getType()) && item.getCount() > 0) {
-                eligibleItems.add(item);
+        List<Integer> eligibleSlots = new ArrayList<>();
+        for (int slot = 0; slot < bag.size(); slot++) {
+            Item item = bag.get(slot);
+            if (item != null && item.getType() != ItemType.MATERIAL && item.getCount() > 0) {
+                eligibleSlots.add(slot);
             }
         }
+        if (eligibleSlots.isEmpty()) return result;
 
-        if (eligibleItems.isEmpty()) {
-            result.hasEligibleItems = false;
-            return result;
-        }
         result.hasEligibleItems = true;
-
-        Item match = eligibleItems.get((int) (Math.random() * eligibleItems.size()));
+        result.bagSlot = eligibleSlots.get((int) (Math.random() * eligibleSlots.size()));
+        Item match = bag.get(result.bagSlot);
         result.matchedItem = match;
         result.requiredRarityId = match.getRarity().getId();
         result.requiredType = match.getType();
@@ -480,17 +444,29 @@ public class NeutralEventResolver {
         return result;
     }
 
-    /**
-     * Resolve traveler reward: remove the matched item and give gold.
-     */
-    public static TravelerRewardResult resolveTravelerReward(Character ch, Item matchedItem, int requiredRarityId) {
+    /** Gives a reward only after debiting one item from the exact selected stack. */
+    public static TravelerRewardResult resolveTravelerReward(Character character, TravelerRequestResult request) {
         TravelerRewardResult result = new TravelerRewardResult();
-        result.itemName = matchedItem.getName();
-        InventoryManager.removeItem(ch.getBagItems(), matchedItem);
-        result.goldReward = 50 + (requiredRarityId + 1) * 50
-                + (int) (Math.random() * ((requiredRarityId + 1) * 100 + 1));
-        ch.addGold(result.goldReward);
-        result.currentGold = ch.getGold();
+        if (request == null || request.matchedItem == null || request.fulfilled) {
+            result.errorMessage = "无法交付旅人请求的物品。";
+            return result;
+        }
+        int rarityMultiplier = request.requiredRarityId + 1;
+        int reward = 50 + rarityMultiplier * 50 + (int) (Math.random() * (rarityMultiplier * 100 + 1));
+        if ((long) character.getGold() + reward > Integer.MAX_VALUE) {
+            result.errorMessage = "金币已达上限，无法领取旅人的报酬。";
+            return result;
+        }
+        if (!InventoryManager.removeQuantity(character.getBagItems(), request.bagSlot, request.matchedItem, 1)) {
+            result.errorMessage = "背包中的物品已变化，未完成交付。";
+            return result;
+        }
+        request.fulfilled = true;
+        character.addGold(reward);
+        result.success = true;
+        result.itemName = request.matchedItem.getName();
+        result.goldReward = reward;
+        result.currentGold = character.getGold();
         return result;
     }
 
@@ -718,12 +694,9 @@ public class NeutralEventResolver {
         return result;
     }
 
-    /**
-     * Resolve divination: spend 300 gold and reveal an unknown event.
-     * Character must already have gold spent (checked by Activity).
-     */
+    /** Pays only after locating an unexpired marker that can actually be revealed. */
     public static String resolveDivination(Character ch, Context ctx) {
-        return EventManager.getInstance(ctx.getApplicationContext()).revealUnknownEvent();
+        return EventManager.getInstance(ctx.getApplicationContext()).revealUnknownEvent(() -> ch.spendGold(300));
     }
 
     // ====================== Helper Methods ======================

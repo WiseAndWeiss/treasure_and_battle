@@ -9,16 +9,26 @@ import com.example.treasure_and_battle.event.NeutralEventResolver;
  */
 public class ChestHandler extends BaseEventHandler {
 
-    private NeutralEventResolver.ChestRollResult chestInfo;
+    public static final class State {
+        private NeutralEventResolver.ChestRollResult chestInfo;
+    }
+
+    private final State state;
 
     public ChestHandler(EventUICallback ui) {
+        this(ui, new State());
+    }
+
+    public ChestHandler(EventUICallback ui, State state) {
         super(ui);
+        this.state = state;
     }
 
     @Override
     public void build() {
         ui.clearButtons();
-        chestInfo = NeutralEventResolver.rollChestType();
+        if (state.chestInfo == null) state.chestInfo = NeutralEventResolver.rollChestType();
+        NeutralEventResolver.ChestRollResult chestInfo = state.chestInfo;
 
         ui.addButton("打开宝箱", 0xFFFF9800, v -> {
             Character ch = ui.getCharacter();

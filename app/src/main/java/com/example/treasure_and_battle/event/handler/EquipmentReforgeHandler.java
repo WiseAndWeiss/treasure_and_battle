@@ -22,14 +22,11 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.example.treasure_and_battle.R;
 import com.example.treasure_and_battle.affix.BaseAffix;
-import com.example.treasure_and_battle.affix.BaseEquipAffix;
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.drawable.TreasureStyleDrawable;
 import com.example.treasure_and_battle.event.EventUICallback;
+import com.example.treasure_and_battle.event.ReforgeDraft;
 import com.example.treasure_and_battle.manager.affix.EquipAffixManager;
-import com.example.treasure_and_battle.manager.item.EquipmentManager;
-import com.example.treasure_and_battle.manager.item.InventoryManager;
-import com.example.treasure_and_battle.model.common.Rarity;
 import com.example.treasure_and_battle.model.item.Item;
 import com.example.treasure_and_battle.model.item.equip.EquipItem;
 import com.example.treasure_and_battle.ui.NeutralEventActivity;
@@ -42,9 +39,34 @@ import java.util.List;
  * 装备重炼 — 选择一件装备，挑选一个词条重新随机。
  */
 public class EquipmentReforgeHandler extends BaseEventHandler {
+    public static final class State {
+        private EquipItem equipment;
+        private int affixSlot = -1;
+        private ReforgeDraft draft;
+
+        private void clearSelection() {
+            equipment = null;
+            affixSlot = -1;
+            draft = null;
+        }
+    }
+
+    private final State state;
+    private Dialog activeDialog;
 
     public EquipmentReforgeHandler(EventUICallback ui) {
+        this(ui, new State());
+    }
+
+    public EquipmentReforgeHandler(EventUICallback ui, State state) {
         super(ui);
+        this.state = state;
+    }
+
+    @Override
+    public void dispose() {
+        if (activeDialog != null) activeDialog.dismiss();
+        activeDialog = null;
     }
 
     @Override
@@ -53,25 +75,15 @@ public class EquipmentReforgeHandler extends BaseEventHandler {
 
         ui.addButton("选择装备重炼", 0xFF9C27B0, v -> showEquipmentSelectionDialog());
         ui.addButton("暂时不需要", 0xFF888888, v -> {
-            ui.showResult("你婉拒了铁匠大师的好意。");
-            ui.switchToForwardButton();
+            finish("你婉拒了铁匠大师的好意。");
         });
+        if (state.equipment != null) showReforgeDialog();
     }
 
     private void showEquipmentSelectionDialog() {
         Character ch = ui.getCharacter();
         Context ctx = ui.getContext();
         List<Item> bag = ch.getBagItems();
-        if (InventoryManager.isEmpty(bag)) {
-            EquipmentManager em = EquipmentManager.getInstance(ctx);
-            int equipLevel = ch.getLevel() + com.example.treasure_and_battle.utils.RandomUtils.getRandomInt(-3, 3);
-            equipLevel = Math.max(1, equipLevel);
-            InventoryManager.addItem(bag, em.generateEquip(em.getRandomTemplateId(), equipLevel, Rarity.COMMON));
-            InventoryManager.addItem(bag, em.generateEquip(em.getRandomTemplateId(), equipLevel, Rarity.UNCOMMON));
-            InventoryManager.addItem(bag, em.generateEquip(em.getRandomTemplateId(), equipLevel, Rarity.RARE));
-            InventoryManager.addItem(bag, em.generateEquip(em.getRandomTemplateId(), equipLevel, Rarity.EPIC));
-        }
-
         final List<EquipItem> equipItems = new ArrayList<>();
         for (Item item : bag) {
             if (item instanceof EquipItem) {
@@ -79,7 +91,7 @@ public class EquipmentReforgeHandler extends BaseEventHandler {
             }
         }
         if (equipItems.isEmpty()) {
-            ui.showResult("你的背包中没有可重炼的装备。");
+            finish("你的背包中没有可重炼的装备。");
             return;
         }
 
@@ -93,20 +105,22 @@ public class EquipmentReforgeHandler extends BaseEventHandler {
         rv.setLayoutManager(new GridLayoutManager(ctx, 2));
         EquipGridAdapter equipAdapter = new EquipGridAdapter(equipItems, equip -> {
             gridDialog.dismiss();
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> showReforgeDialog(equip));
+            state.equipment = equip;
+            showReforgeDialog();
         });
 
         gridDialog.setContentView(gridView);
         gridDialog.setCancelable(true);
         gridDialog.setCanceledOnTouchOutside(true);
+        activeDialog = gridDialog;
         gridDialog.show();
         NeutralEventActivity.applyTransparentDialogWindow(gridDialog);
         NeutralEventActivity.scheduleDialogItemGrid(rv, equipAdapter, equipAdapter::setGridLayout);
     }
 
-    private void showReforgeDialog(EquipItem equip) {
+    private void showReforgeDialog() {
         Context ctx = ui.getContext();
-        final EquipItem targetEquip = equip;
+        EquipItem targetEquip = state.equipment;
         Dialog d = new Dialog(ctx);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         View content = LayoutInflater.from(ctx).inflate(R.layout.dialog_equip_reforge, null);
@@ -128,60 +142,71 @@ public class EquipmentReforgeHandler extends BaseEventHandler {
         ScrollView svAffix = content.findViewById(R.id.sv_affix_container);
         TextView btnAction = content.findViewById(R.id.btn_reforge_action);
         TextView btnCancel = content.findViewById(R.id.btn_reforge_cancel);
-        boolean[] hasReforged = {false};
-        int[] selIdx = {-1};
-        final BaseAffix[] previousAffixAtSelected = {null};
+        boolean[] hasPreview = {state.draft != null};
+        int[] selIdx = {state.affixSlot};
         GameAssetIcons.bindItem(ctx, ivPreview, targetEquip);
         tvName.setText(targetEquip.getName());
         tvRarity.setText(targetEquip.getRarity().getDisplayName());
         tvRarity.setTextColor(targetEquip.getRarity().getColor());
         tvLevel.setText("Lv." + targetEquip.getLevel());
-        styleReforgeActionButton(btnAction, false, false);
-        View.OnClickListener dismissIfNotDone = v -> {
-            if (!hasReforged[0]) d.dismiss();
+        styleReforgeActionButton(btnAction, state.affixSlot >= 0, hasPreview[0]);
+        View.OnClickListener cancel = v -> {
+            d.dismiss();
+            cancelSelection();
         };
-        content.findViewById(R.id.btn_reforge_close).setOnClickListener(dismissIfNotDone);
+        content.findViewById(R.id.btn_reforge_close).setOnClickListener(cancel);
+        d.setOnCancelListener(dialog -> cancelSelection());
         final RefineClick[] cbRef = {null};
         cbRef[0] = idx -> {
             selIdx[0] = idx;
+            state.affixSlot = idx;
             styleReforgeActionButton(btnAction, true, false);
-            updateRefineList(llAffixList, targetEquip.getAffixes(), selIdx, hasReforged, cbRef[0],
-                    previousAffixAtSelected[0]);
+            updateRefineList(llAffixList, targetEquip.getAffixes(), selIdx, hasPreview, cbRef[0], null);
             fitReforgeAffixScrollHeight(svAffix, llAffixList, reforgeRoot, w);
         };
-        updateRefineList(llAffixList, targetEquip.getAffixes(), selIdx, hasReforged, cbRef[0],
-                previousAffixAtSelected[0]);
+        List<BaseAffix> shownAffixes = hasPreview[0] ? state.draft.previewAffixes() : targetEquip.getAffixes();
+        BaseAffix previousAffix = hasPreview[0] ? state.draft.original() : null;
+        updateRefineList(llAffixList, shownAffixes, selIdx, hasPreview, cbRef[0], previousAffix);
         fitReforgeAffixScrollHeight(svAffix, llAffixList, reforgeRoot, w);
         btnAction.setOnClickListener(v -> {
-            if (hasReforged[0]) {
+            if (state.equipment != targetEquip || !d.isShowing()) return;
+            if (state.draft != null) {
+                boolean applied = state.draft.confirm(ui.getCharacter().getBagItems());
                 d.dismiss();
-                ui.showResult("装备重炼完成！");
-                ui.switchToForwardButton();
+                finish(applied ? "装备重炼完成！" : "装备或词条已变化，未完成重炼。");
                 return;
             }
-            int idx = selIdx[0];
-            if (idx < 0 || idx >= targetEquip.getAffixes().size()) return;
-            BaseAffix oldAffix = targetEquip.getAffixes().get(idx);
-            BaseEquipAffix newAffix = EquipAffixManager.getInstance(ctx).generateSingleAffixForEquipment(targetEquip);
-            if (newAffix != null) {
-                previousAffixAtSelected[0] = oldAffix;
-                targetEquip.getAffixes().set(idx, newAffix);
+            state.draft = ReforgeDraft.roll(ui.getCharacter().getBagItems(), targetEquip, selIdx[0],
+                    EquipAffixManager.getInstance(ctx)::generateSingleAffixForEquipment);
+            if (state.draft == null) {
+                d.dismiss();
+                finish("未能生成可用的重炼词条。");
+                return;
             }
-            hasReforged[0] = true;
-            updateRefineList(llAffixList, targetEquip.getAffixes(), selIdx, hasReforged, null,
-                    previousAffixAtSelected[0]);
+            hasPreview[0] = true;
+            updateRefineList(llAffixList, state.draft.previewAffixes(), selIdx, hasPreview, null, state.draft.original());
             fitReforgeAffixScrollHeight(svAffix, llAffixList, reforgeRoot, w);
             svAffix.post(() -> svAffix.fullScroll(View.FOCUS_DOWN));
             styleReforgeActionButton(btnAction, true, true);
-            btnCancel.setVisibility(View.GONE);
-            LinearLayout.LayoutParams lp2 = (LinearLayout.LayoutParams) btnAction.getLayoutParams();
-            lp2.setMarginStart(0);
-            lp2.setMarginEnd(0);
-            btnAction.setLayoutParams(lp2);
         });
-        btnCancel.setOnClickListener(dismissIfNotDone);
+        btnCancel.setOnClickListener(cancel);
+        activeDialog = d;
         d.show();
         NeutralEventActivity.applyTransparentDialogWindow(d);
+    }
+
+    private void cancelSelection() {
+        if (state.draft == null) {
+            state.clearSelection();
+        } else {
+            finish("你保留了原有词条。");
+        }
+    }
+
+    private void finish(String message) {
+        state.clearSelection();
+        ui.showResult(message);
+        ui.switchToForwardButton();
     }
 
     private void fitReforgeAffixScrollHeight(ScrollView sv, LinearLayout affixList, View root, Window window) {

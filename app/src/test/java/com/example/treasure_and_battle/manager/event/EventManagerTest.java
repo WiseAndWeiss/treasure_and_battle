@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
 
@@ -173,6 +174,28 @@ public class EventManagerTest {
         now.addAndGet(30000);
         assertFalse(manager.hasUnknownEvents());
         assertEquals("当前地图上没有未知事件可揭示。", manager.revealUnknownEvent());
+    }
+
+    @Test
+    public void paidDivinationWithExpiredMarkerNeverCharges() {
+        spawn(EventType.UNKNOWN);
+        now.addAndGet(30000);
+        AtomicInteger charges = new AtomicInteger();
+        String text = manager.revealUnknownEvent(() -> charges.incrementAndGet() == 1);
+        assertEquals("当前地图上没有未知事件可揭示。", text);
+        assertEquals(0, charges.get());
+    }
+
+    @Test
+    public void deniedPaymentLeavesMarkerUnchangedAndAValidPaymentRevealsOnce() {
+        MapEvent marker = spawn(EventType.UNKNOWN);
+        assertTrue(manager.revealUnknownEvent(() -> false).contains("金币不足"));
+        assertEquals(EventType.UNKNOWN, marker.type());
+        AtomicInteger charges = new AtomicInteger();
+        assertTrue(manager.revealUnknownEvent(() -> charges.incrementAndGet() == 1).contains("占卜成功"));
+        assertEquals(EventType.NEUTRAL, marker.type());
+        manager.revealUnknownEvent(() -> charges.incrementAndGet() == 1);
+        assertEquals(1, charges.get());
     }
 
     @Test
