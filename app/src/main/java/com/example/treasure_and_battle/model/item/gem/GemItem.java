@@ -20,6 +20,17 @@ public class GemItem extends Item {
         this.armorBonus = new AttributeSet();
     }
 
+    /** Returns the independent single gem placed into or recovered from a socket. */
+    public GemItem singleCopy() {
+        GemItem copy = new GemItem(getId(), getName(), getRarity(), getBaseValue(), gemType);
+        copy.accessoryBonus = accessoryBonus.clone();
+        copy.weaponBonus = weaponBonus.clone();
+        copy.armorBonus = armorBonus.clone();
+        copy.setIconResId(getIconResId());
+        copy.setDescription(getDescription());
+        return copy;
+    }
+
     public String getGemType() { return gemType; }
 
     public AttributeSet getAccessoryBonus() { return accessoryBonus; }

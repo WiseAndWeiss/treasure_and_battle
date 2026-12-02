@@ -639,7 +639,6 @@ public class BattleActivity extends AppCompatActivity {
     @Override
     public void onResume() {
         super.onResume();
-        InventoryGridSync.reloadSharedGridFromManager(this);
     }
 
     /**
@@ -744,37 +743,16 @@ public class BattleActivity extends AppCompatActivity {
         }
     }
 
-    /** 与 {@link BagFragment} 共用 {@link InventoryGridSync}。 */
     private List<ConsumableItem> collectUsableBattleConsumables() {
-        List<Item> grid = InventoryGridSync.getSharedBagGrid(this);
-        List<ConsumableItem> out = new ArrayList<>();
-        for (Item it : grid) {
-            if (it instanceof ConsumableItem) {
-                ConsumableItem c = (ConsumableItem) it;
-                if (c.isUsableInBattle() && c.getCount() > 0) {
-                    out.add(c);
-                }
-            }
-        }
-        return out;
+        return InventoryManager.getBattleUsableConsumables(PlayerCharacterHolder.getOrCreate(this).getBagItems());
     }
 
     private void consumeOneFromBag(ConsumableItem item, @Nullable List<ConsumableItem> dialogList) {
-        List<Item> grid = InventoryGridSync.getSharedBagGrid(this);
-        for (int i = 0; i < grid.size(); i++) {
-            if (grid.get(i) != item) {
-                continue;
-            }
-            if (item.getCount() > 1) {
-                item.setCount(item.getCount() - 1);
-            } else {
-                grid.set(i, null);
-                if (dialogList != null) {
-                    dialogList.remove(item);
-                }
-            }
-            InventoryGridSync.flushSharedGridToManager(this);
-            return;
+        List<Item> bag = PlayerCharacterHolder.getOrCreate(this).getBagItems();
+        int slot = bag.indexOf(item);
+        if (InventoryManager.removeQuantity(bag, slot, item, 1)
+                && dialogList != null && bag.get(slot) == null) {
+            dialogList.remove(item);
         }
     }
 
@@ -1354,7 +1332,6 @@ public class BattleActivity extends AppCompatActivity {
         setHint("");
         setCommandHighlight(CommandHighlight.ITEM);
 
-        InventoryGridSync.reloadSharedGridFromManager(this);
         List<ConsumableItem> usable = collectUsableBattleConsumables();
         if (usable.isEmpty()) {
             showFloatMsg("背包中没有可在战斗中使用的道具");
@@ -2762,7 +2739,6 @@ public class BattleActivity extends AppCompatActivity {
         Character ch = PlayerCharacterHolder.getOrCreate(this);
         List<Item> bag = ch.getBagItems();
         if (InventoryManager.addItem(bag, item)) {
-            InventoryGridSync.reloadSharedGridFromManager(this);
             lootItems.remove(globalIndex);
             lootMaxPage = (lootItems.size() + LOOT_PAGE_SIZE - 1) / LOOT_PAGE_SIZE;
             if (lootCurrentPage >= lootMaxPage && lootMaxPage > 0) {
@@ -2796,7 +2772,6 @@ public class BattleActivity extends AppCompatActivity {
             }
         }
 
-        InventoryGridSync.reloadSharedGridFromManager(this);
 
         if (claimed > 0) {
             lootMaxPage = (lootItems.size() + LOOT_PAGE_SIZE - 1) / LOOT_PAGE_SIZE;
@@ -2874,7 +2849,6 @@ public class BattleActivity extends AppCompatActivity {
                 placed++;
             }
         }
-        InventoryGridSync.reloadSharedGridFromManager(this);
         return placed;
     }
 

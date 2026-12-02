@@ -1,6 +1,5 @@
 package com.example.treasure_and_battle.ui;
 
-import android.content.Context;
 import android.os.Bundle;
 import android.util.DisplayMetrics;
 import android.view.LayoutInflater;
@@ -28,6 +27,8 @@ import com.example.treasure_and_battle.utils.RandomUtils;
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.manager.item.EquipmentManager;
 import com.example.treasure_and_battle.manager.item.ItemManager;
+import com.example.treasure_and_battle.manager.item.TradeService;
+import com.example.treasure_and_battle.manager.item.TradeService.Offer;
 import com.example.treasure_and_battle.model.common.Rarity;
 import com.example.treasure_and_battle.model.item.Item;
 import com.example.treasure_and_battle.model.item.ItemType;
@@ -58,79 +59,12 @@ public class TradeFragment extends Fragment {
     @Nullable
     private MerchantAdapter merchantAdapter;
 
-    private final List<MerchantListing> listings = new ArrayList<>();
+    private final List<Offer> listings = new ArrayList<>();
     private MerchantConfig.Type merchantType = null;
     private final Random merchantRng = new Random();
 
-    @FunctionalInterface
-    private interface PurchaseFactory {
-        @Nullable
-        Item createForPurchase(Context ctx);
-    }
-
-    private static final class MerchantListing {
-        final Item sample;
-        final int unitBuyPrice;
-        final PurchaseFactory purchaseFactory;
-        final boolean infiniteStock;
-        int stockRemaining;
-
-        private MerchantListing(Item sample, int unitBuyPrice, PurchaseFactory pf, boolean infinite, int startingStock) {
-            this.sample = sample;
-            this.unitBuyPrice = unitBuyPrice;
-            this.purchaseFactory = pf;
-            this.infiniteStock = infinite;
-            this.stockRemaining = infinite ? 0 : startingStock;
-        }
-
-        static MerchantListing finiteStock(Item sample, int unitPrice, PurchaseFactory pf, int stock) {
-            return new MerchantListing(sample, unitPrice, pf, false, stock);
-        }
-
-        static MerchantListing infiniteStock(Item sample, int unitPrice, PurchaseFactory pf) {
-            return new MerchantListing(sample, unitPrice, pf, true, 0);
-        }
-
-        boolean isSoldOut() {
-            return !infiniteStock && stockRemaining <= 0;
-        }
-
-        /** 仅可堆叠商品才弹出购买数量；装备/宝石等 maxStack≤1 时直接购 1 个 */
-        boolean canPickQuantity() {
-            return sample.canStack();
-        }
-
-        void consumeStock(int qty) {
-            if (!infiniteStock) {
-                stockRemaining = Math.max(0, stockRemaining - qty);
-            }
-        }
-
-        @Nullable
-        String stackBadgeTextForCell() {
-            if (isSoldOut()) {
-                return "售罄";
-            }
-            if (infiniteStock) {
-                return canPickQuantity() ? "×∞" : null;
-            }
-            if (canPickQuantity()) {
-                return "×" + stockRemaining;
-            }
-            return stockRemaining > 1 ? "×" + stockRemaining : null;
-        }
-    }
-
-    void addGoldFromSell(int amount) {
-        if (amount <= 0) {
-            return;
-        }
-        tradeCharacter().addGold(amount);
-        refreshGoldLabel();
-    }
-
     @NonNull
-    private Character tradeCharacter() {
+    Character tradeCharacter() {
         return PlayerCharacterHolder.getOrCreate(requireContext());
     }
 
@@ -186,21 +120,8 @@ public class TradeFragment extends Fragment {
         }
     }
 
-    @Override
-    public void onPause() {
-        InventoryGridSync.flushSharedGridToManager(requireContext());
-        super.onPause();
-    }
-
-    private static int unitSellPriceForListing(@NonNull Item item) {
-        if (item.getRarity() == null) {
-            return Math.max(0, item.getBaseValue());
-        }
-        return Math.round(item.getBaseValue() * item.getRarity().getSellPriceMultiplier());
-    }
-
     private static int unitBuyPriceForListing(@NonNull Item sample) {
-        return Math.max(1, Math.round(unitSellPriceForListing(sample) * 2.2f));
+        return Math.max(1, Math.round(TradeService.unitSellPrice(sample) * 2.2f));
     }
 
     /** 固定 2×4 格：动态生成商人商品 */
@@ -233,8 +154,8 @@ public class TradeFragment extends Fragment {
                 EquipItem eq = em.generateRandomEquip(equipLevel, rarity);
                 if (eq != null) {
                     int price = unitBuyPriceForListing(eq);
-                    listings.add(MerchantListing.finiteStock(eq, price,
-                            c -> eq.deepCopy(), 1));
+                    listings.add(Offer.finiteStock(eq, price,
+                            eq::deepCopy, 1));
                 }
             } else if (type == ItemType.GEM) {
                 GemItem gem = im.getRandomGemByRarity(rarity);
@@ -242,8 +163,8 @@ public class TradeFragment extends Fragment {
                     int price = unitBuyPriceForListing(gem);
                     int stock = 1 + merchantRng.nextInt(5);
                     final String gemId = gem.getId();
-                    listings.add(MerchantListing.finiteStock(gem, price,
-                            c -> ItemManager.getInstance(c).createGem(gemId), stock));
+                    listings.add(Offer.finiteStock(gem, price,
+                            () -> im.createGem(gemId), stock));
                 }
             } else if (type == ItemType.CONSUMABLE) {
                 ConsumableItem cons = im.getRandomConsumableByRarity(rarity);
@@ -251,8 +172,8 @@ public class TradeFragment extends Fragment {
                     int price = unitBuyPriceForListing(cons);
                     int stock = 1 + merchantRng.nextInt(8);
                     final String consId = cons.getId();
-                    listings.add(MerchantListing.finiteStock(cons, price,
-                            c -> ItemManager.getInstance(c).createConsumable(consId), stock));
+                    listings.add(Offer.finiteStock(cons, price,
+                            () -> im.createConsumable(consId), stock));
                 }
             }
         }
@@ -289,8 +210,8 @@ public class TradeFragment extends Fragment {
         }
         sample.setCount(1);
         int price = unitBuyPriceForListing(sample);
-        listings.add(MerchantListing.finiteStock(sample, price,
-                c -> shopConsumableUnit(c, consumableId), merchantStock));
+        listings.add(Offer.finiteStock(sample, price,
+                () -> im.createConsumable(consumableId), merchantStock));
     }
 
     private void addMaterialListing(@NonNull ItemManager im, @NonNull String materialId, int merchantStock) {
@@ -300,8 +221,8 @@ public class TradeFragment extends Fragment {
         }
         sample.setCount(1);
         int price = unitBuyPriceForListing(sample);
-        listings.add(MerchantListing.finiteStock(sample, price,
-                c -> shopMaterialUnit(c, materialId), merchantStock));
+        listings.add(Offer.finiteStock(sample, price,
+                () -> im.createMaterial(materialId), merchantStock));
     }
 
     private void addEquipListing(EquipmentManager em, int templateId, int level, Rarity rarity, int shopStock) {
@@ -310,29 +231,11 @@ public class TradeFragment extends Fragment {
             return;
         }
         int price = unitBuyPriceForListing(eq);
-        listings.add(MerchantListing.finiteStock(eq, price,
-                c -> eq.deepCopy(), shopStock));
+        listings.add(Offer.finiteStock(eq, price,
+                eq::deepCopy, shopStock));
     }
 
-    @Nullable
-    private static MaterialItem shopMaterialUnit(@NonNull Context ctx, @NonNull String materialId) {
-        MaterialItem m = ItemManager.getInstance(ctx).createMaterial(materialId);
-        if (m != null) {
-            m.setCount(1);
-        }
-        return m;
-    }
-
-    @Nullable
-    private static ConsumableItem shopConsumableUnit(@NonNull Context ctx, @NonNull String consumableId) {
-        ConsumableItem c = ItemManager.getInstance(ctx).createConsumable(consumableId);
-        if (c != null) {
-            c.setCount(1);
-        }
-        return c;
-    }
-
-    private void refreshGoldLabel() {
+    void refreshGoldLabel() {
         if (tvGold == null) {
             return;
         }
@@ -407,118 +310,54 @@ public class TradeFragment extends Fragment {
         return BagGridCellSizer.dpToPx(getResources().getDisplayMetrics(), dp);
     }
 
-    private int computeMaxPurchasableQty(@NonNull MerchantListing listing) {
-        int maxByStock = listing.infiniteStock ? 999 : listing.stockRemaining;
-        maxByStock = Math.min(maxByStock, 999);
-        int unit = listing.unitBuyPrice;
-        int maxByGold = unit <= 0 ? maxByStock : tradeCharacter().getGold() / unit;
-        int empty = tradeBagBottom != null ? tradeBagBottom.countEmptySlots() : 0;
-        int maxByBag;
-        if (!listing.sample.canStack()) {
-            maxByBag = empty;
-        } else {
-            int ms = Math.max(1, listing.sample.getMaxStack());
-            maxByBag = empty * ms;
-        }
-        int q = Math.min(Math.min(maxByStock, maxByGold), maxByBag);
-        return Math.max(0, q);
+    @Nullable
+    private static String stockBadge(Offer offer) {
+        if (offer.isSoldOut()) return "售罄";
+        if (offer.hasInfiniteStock()) return offer.sample.canStack() ? "×∞" : null;
+        int stock = offer.getStockRemaining();
+        return offer.sample.canStack() || stock > 1 ? "×" + stock : null;
     }
 
-    private boolean wouldFitInBag(@NonNull MerchantListing listing, int qty) {
-        int empty = tradeBagBottom != null ? tradeBagBottom.countEmptySlots() : 0;
-        if (qty <= 0) {
-            return false;
-        }
-        if (!listing.sample.canStack()) {
-            return qty <= empty;
-        }
-        int maxStack = Math.max(1, listing.sample.getMaxStack());
-        int slotsNeeded = (qty + maxStack - 1) / maxStack;
-        return slotsNeeded <= empty;
-    }
-
-    private boolean placePurchasedItems(@NonNull MerchantListing listing, int qty) {
-        if (!listing.sample.canStack()) {
-            for (int i = 0; i < qty; i++) {
-                Item one = listing.purchaseFactory.createForPurchase(requireContext());
-                if (one == null || tradeBagBottom == null || !tradeBagBottom.tryPutInFirstEmptySlot(one)) {
-                    return false;
+    private void tryPurchaseWithQuantity(@NonNull Offer listing, int quantity) {
+        TradeService.Result result = TradeService.buy(tradeCharacter(), listing, quantity);
+        switch (result) {
+            case SUCCESS:
+                if (tradeBagBottom != null) tradeBagBottom.reloadFromInventory();
+                refreshGoldLabel();
+                if (merchantAdapter != null) {
+                    int position = listings.indexOf(listing);
+                    if (position >= 0) merchantAdapter.notifyItemChanged(position);
                 }
-            }
-            return true;
+                showFloatMsg("已购买 ×" + quantity + "（合计 " + ((long) listing.unitBuyPrice * quantity) + " 金）");
+                return;
+            case OUT_OF_STOCK:
+                showFloatMsg(listing.isSoldOut() ? "已售罄" : "库存不足");
+                return;
+            case INSUFFICIENT_GOLD:
+                showFloatMsg("金币不足");
+                return;
+            case NO_SPACE:
+                showFloatMsg("背包空间不足");
+                return;
+            case TOTAL_OVERFLOW:
+            case INVALID_QUANTITY:
+                showFloatMsg("购买数量无效");
+                return;
+            default:
+                showFloatMsg("商品暂时不可购买");
         }
-        int maxStack = Math.max(1, listing.sample.getMaxStack());
-        int left = qty;
-        while (left > 0) {
-            int chunk = Math.min(left, maxStack);
-            Item stack = listing.purchaseFactory.createForPurchase(requireContext());
-            if (stack == null || tradeBagBottom == null) {
-                return false;
-            }
-            stack.setCount(chunk);
-            if (!tradeBagBottom.tryPutInFirstEmptySlot(stack)) {
-                return false;
-            }
-            left -= chunk;
-        }
-        return true;
     }
 
-    private void tryPurchaseWithQuantity(@NonNull MerchantListing listing, int qty) {
+    private void promptPurchase(@NonNull Offer listing) {
         if (listing.isSoldOut()) {
             showFloatMsg("已售罄");
             return;
         }
-        if (qty <= 0) {
-            return;
-        }
-        if (!listing.infiniteStock && qty > listing.stockRemaining) {
-            showFloatMsg("库存不足");
-            return;
-        }
-        long totalLong = (long) listing.unitBuyPrice * qty;
-        if (totalLong > Integer.MAX_VALUE) {
-            showFloatMsg("数量过多");
-            return;
-        }
-        int total = (int) totalLong;
-        Character ch = tradeCharacter();
-        if (ch.getGold() < total) {
-            showFloatMsg("金币不足");
-            return;
-        }
-        if (!wouldFitInBag(listing, qty)) {
-            showFloatMsg("背包空位不足");
-            return;
-        }
-        if (!placePurchasedItems(listing, qty)) {
-            showFloatMsg("背包已满");
-            return;
-        }
-        if (!ch.spendGold(total)) {
-            showFloatMsg("金币不足");
-            return;
-        }
-        listing.consumeStock(qty);
-        // 购买只改了共享网格，须立刻写回 InventoryManager；否则 Trade.onResume 的 reload 或切回背包会读到旧列表
-        InventoryGridSync.flushSharedGridToManager(requireContext());
-        refreshGoldLabel();
-        if (merchantAdapter != null) {
-            merchantAdapter.notifyDataSetChanged();
-        }
-        showFloatMsg("已购买 ×" + qty + "（合计 " + total + " 金）");
-    }
-
-    private void promptPurchase(@NonNull MerchantListing listing) {
-        if (listing.isSoldOut()) {
-            showFloatMsg("已售罄");
-            return;
-        }
-        if (!listing.canPickQuantity()) {
+        if (!listing.sample.canStack()) {
             tryPurchaseWithQuantity(listing, 1);
             return;
         }
-        int maxQ = computeMaxPurchasableQty(listing);
+        int maxQ = TradeService.maxPurchasable(tradeCharacter(), listing);
         if (maxQ <= 0) {
             showFloatMsg("金币不足或背包空位不足");
             return;
@@ -526,7 +365,7 @@ public class TradeFragment extends Fragment {
         showBuyQuantityDialog(listing, maxQ);
     }
 
-    private void showBuyQuantityDialog(@NonNull MerchantListing listing, int maxQty) {
+    private void showBuyQuantityDialog(@NonNull Offer listing, int maxQty) {
         View root = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_merchant_buy_quantity, null);
         TextView tvName = root.findViewById(R.id.tv_buy_item_name);
         TextView tvInfo = root.findViewById(R.id.tv_buy_unit_and_stock);
@@ -535,7 +374,7 @@ public class TradeFragment extends Fragment {
         SeekBar seek = root.findViewById(R.id.seek_buy_quantity);
 
         tvName.setText(listing.sample.getName());
-        String stockStr = listing.infiniteStock ? "库存：充足（不限量）" : ("库存剩余：" + listing.stockRemaining);
+        String stockStr = listing.hasInfiniteStock() ? "库存：充足（不限量）" : ("库存剩余：" + listing.getStockRemaining());
         tvInfo.setText("单价 " + listing.unitBuyPrice + " 金/个 · " + stockStr + " · 单格最多堆叠 " + listing.sample.getMaxStack());
 
         int safeMax = Math.max(1, maxQty);
@@ -545,7 +384,7 @@ public class TradeFragment extends Fragment {
         Runnable refresh = () -> {
             int qty = seek.getProgress() + 1;
             tvQty.setText(String.valueOf(qty));
-            tvTotal.setText("合计 " + (listing.unitBuyPrice * qty) + " 金");
+            tvTotal.setText("合计 " + ((long) listing.unitBuyPrice * qty) + " 金");
         };
         refresh.run();
 
@@ -642,9 +481,9 @@ public class TradeFragment extends Fragment {
         @Override
         public void onBindViewHolder(@NonNull Vh h, int position) {
             applyCellLayoutParams(h);
-            MerchantListing listing = listings.get(position);
+            Offer listing = listings.get(position);
             Item item = listing.sample;
-            boolean stackSale = listing.canPickQuantity();
+            boolean stackSale = listing.sample.canStack();
             h.price.setText(stackSale ? (listing.unitBuyPrice + " 金/个") : (listing.unitBuyPrice + " 金"));
 
             if (item instanceof EquipItem) {
@@ -663,7 +502,7 @@ public class TradeFragment extends Fragment {
             h.merchantSlotSquare.setForeground(
                     TreasureStyleDrawable.newSlotStrokeOverlay(requireContext(), borderArgb));
 
-            String stackBadge = listing.stackBadgeTextForCell();
+            String stackBadge = stockBadge(listing);
             if (stackBadge == null) {
                 h.stock.setVisibility(View.GONE);
             } else {
@@ -703,7 +542,7 @@ public class TradeFragment extends Fragment {
         }
     }
 
-    private void showMerchantItemMenu(View anchor, MerchantListing listing) {
+    private void showMerchantItemMenu(View anchor, Offer listing) {
         if (listing.isSoldOut()) {
             showFloatMsg("已售罄");
             return;

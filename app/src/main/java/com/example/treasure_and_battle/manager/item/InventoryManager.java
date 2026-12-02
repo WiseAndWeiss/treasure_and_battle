@@ -12,53 +12,119 @@ import com.example.treasure_and_battle.model.item.equip.EquipSlot;
 import com.example.treasure_and_battle.model.item.gem.GemItem;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 public class InventoryManager {
 
     public static final int BAG_SLOTS = 125;
+    private static final String DIAMOND_DRILL = "diamond_drill";
 
     private InventoryManager() {}
 
     public static void initBag(List<Item> bag) {
+        if (bag.size() == BAG_SLOTS) {
+            clearAll(bag);
+            return;
+        }
         bag.clear();
         for (int i = 0; i < BAG_SLOTS; i++) {
             bag.add(null);
         }
     }
 
+    /** A character's bag keeps stable indices, including for empty slots. */
+    public static List<Item> newBag() {
+        return Arrays.asList(new Item[BAG_SLOTS]);
+    }
+
+    /** Adds the entire stack or leaves the existing slots and incoming item untouched. */
     public static boolean addItem(List<Item> bag, Item newItem) {
-        if (newItem == null) {
-            return false;
-        }
+        Insertion insertion = planInsertion(bag, Collections.singletonList(newItem));
+        if (insertion == null) return false;
+        insertion.commit();
+        return true;
+    }
 
-        if (newItem.canStack()) {
-            for (Item item : bag) {
-                if (item == null) {
-                    continue;
-                }
-                if (item.getId().equals(newItem.getId()) && item.getCount() < item.getMaxStack()) {
-                    int availableSpace = item.getMaxStack() - item.getCount();
-                    if (newItem.getCount() <= availableSpace) {
-                        item.setCount(item.getCount() + newItem.getCount());
-                        return true;
-                    } else {
-                        item.setCount(item.getMaxStack());
-                        newItem.setCount(newItem.getCount() - availableSpace);
-                    }
-                }
+    static int capacityFor(List<Item> bag, Item sample, int limit) {
+        long capacity = 0;
+        for (Item item : bag) {
+            if (item == null) {
+                capacity += sample.getMaxStack();
+            } else if (canCombine(item, sample)) {
+                capacity += Math.max(0, item.getMaxStack() - item.getCount());
+            }
+            if (capacity >= limit) return limit;
+        }
+        return (int) capacity;
+    }
+
+    private static boolean canCombine(Item existing, Item incoming) {
+        return existing.canStack() && incoming.canStack()
+                && existing.getType() == incoming.getType()
+                && Objects.equals(existing.getId(), incoming.getId());
+    }
+
+    @Nullable
+    static Insertion planInsertion(List<Item> bag, List<? extends Item> items) {
+        Insertion insertion = new Insertion(bag);
+        Set<Item> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        seen.addAll(bag);
+        for (Item item : items) {
+            if (item == null || item.getCount() <= 0 || item.getCount() > item.getMaxStack()
+                    || !seen.add(item) || !insertion.place(item)) return null;
+        }
+        return insertion;
+    }
+
+    /** Slot/count changes are staged on the game thread before an inventory or trade commit. */
+    static final class Insertion {
+        private final List<Item> bag;
+        private final Item[] slots;
+        private final int[] counts;
+
+        private Insertion(List<Item> bag) {
+            this.bag = bag;
+            slots = bag.toArray(new Item[0]);
+            counts = new int[slots.length];
+            for (int slot = 0; slot < slots.length; slot++) {
+                if (slots[slot] != null) counts[slot] = slots[slot].getCount();
             }
         }
 
-        for (int i = 0; i < bag.size(); i++) {
-            if (bag.get(i) == null) {
-                bag.set(i, newItem);
-                return true;
+        private boolean place(Item incoming) {
+            int remaining = incoming.getCount();
+            int empty = -1;
+            for (int slot = 0; slot < slots.length; slot++) {
+                Item current = slots[slot];
+                if (current == null) {
+                    if (empty < 0) empty = slot;
+                } else if (canCombine(current, incoming)) {
+                    int moved = Math.min(remaining, Math.max(0, current.getMaxStack() - counts[slot]));
+                    counts[slot] += moved;
+                    remaining -= moved;
+                    if (remaining == 0) return true;
+                }
+            }
+            if (empty < 0) return false;
+            slots[empty] = incoming;
+            counts[empty] = remaining;
+            return true;
+        }
+
+        void commit() {
+            for (int slot = 0; slot < slots.length; slot++) {
+                Item item = slots[slot];
+                if (item != null && item.getCount() != counts[slot]) item.setCount(counts[slot]);
+                if (bag.get(slot) != item) bag.set(slot, item);
             }
         }
-        return false;
     }
 
     public static void removeItem(List<Item> bag, Item item) {
@@ -87,24 +153,26 @@ public class InventoryManager {
     }
 
     public static boolean consumeOne(List<Item> bag, String consumableId) {
-        if (consumableId == null || consumableId.isEmpty()) {
-            return false;
-        }
+        if (consumableId == null || consumableId.isEmpty()) return false;
         for (int i = 0; i < bag.size(); i++) {
             Item item = bag.get(i);
-            if (item != null
-                && item instanceof ConsumableItem
-                && consumableId.equals(item.getId())) {
-
-                if (item.getCount() <= 1) {
-                    bag.set(i, null);
-                } else {
-                    item.setCount(item.getCount() - 1);
-                }
-                return true;
+            if (item instanceof ConsumableItem && consumableId.equals(item.getId()) && item.getCount() > 0) {
+                return removeQuantity(bag, i, item, 1);
             }
         }
         return false;
+    }
+
+    /** Debits exactly the selected instance, rejecting a stale slot or an invalid quantity. */
+    public static boolean removeQuantity(List<Item> bag, int index, Item expected, int quantity) {
+        if (index < 0 || index >= bag.size() || expected == null || bag.get(index) != expected
+                || quantity <= 0 || quantity > expected.getCount()) return false;
+        if (expected.getCount() == quantity) {
+            bag.set(index, null);
+        } else {
+            expected.setCount(expected.getCount() - quantity);
+        }
+        return true;
     }
 
     public static boolean isEmpty(List<Item> bag) {
@@ -133,46 +201,29 @@ public class InventoryManager {
     }
 
     /**
-     * 将可堆叠且 id 相同的物品合并到靠前格子里（多轮扫描直到稳定）。
+     * 将可堆叠且 id 相同的物品合并到靠前格子里。
      *
      * @return 是否发生过合并
      */
     public static boolean autoStackInPlace(List<Item> bag) {
-        if (bag == null || bag.isEmpty()) {
-            return false;
-        }
+        if (bag == null || bag.isEmpty()) return false;
         boolean changed = false;
-        boolean mergedThisPass;
-        do {
-            mergedThisPass = false;
-            for (int i = 0; i < bag.size(); i++) {
-                Item dst = bag.get(i);
-                if (dst == null || !dst.canStack() || dst.getCount() >= dst.getMaxStack()) {
-                    continue;
-                }
-                for (int j = i + 1; j < bag.size(); j++) {
-                    Item src = bag.get(j);
-                    if (src == null || !dst.getId().equals(src.getId())) {
-                        continue;
-                    }
-                    int move = Math.min(dst.getMaxStack() - dst.getCount(), src.getCount());
-                    if (move <= 0) {
-                        continue;
-                    }
-                    dst.setCount(dst.getCount() + move);
-                    if (move == src.getCount()) {
-                        bag.set(j, null);
-                    } else {
-                        src.setCount(src.getCount() - move);
-                    }
-                    mergedThisPass = true;
-                    changed = true;
-                    if (dst.getCount() >= dst.getMaxStack()) {
-                        break;
-                    }
-                }
+        for (int i = 0; i < bag.size(); i++) {
+            Item destination = bag.get(i);
+            if (destination == null || !destination.canStack() || destination.getCount() >= destination.getMaxStack()) {
+                continue;
             }
-        } while (mergedThisPass);
+            for (int j = i + 1; j < bag.size(); j++) {
+                Item source = bag.get(j);
+                if (source == null || !canCombine(destination, source)) continue;
+                int moved = Math.min(destination.getMaxStack() - destination.getCount(), source.getCount());
+                if (moved <= 0) continue;
+                destination.setCount(destination.getCount() + moved);
+                removeQuantity(bag, j, source, moved);
+                changed = true;
+                if (destination.getCount() == destination.getMaxStack()) break;
+            }
+        }
         return changed;
     }
 
@@ -277,7 +328,7 @@ public class InventoryManager {
         if (ch == null || itemId == null) return false;
         List<Item> bag = ch.getBagItems();
         for (Item it : bag) {
-            if (it != null && itemId.equals(it.getId())) {
+            if (it != null && it.getCount() > 0 && itemId.equals(it.getId())) {
                 return true;
             }
         }
@@ -286,7 +337,7 @@ public class InventoryManager {
 
     /**
      * 从 Character 背包中消耗 1 个指定 ID 的物品。
-     * 可堆叠物品优先减数量，否则移除整格。
+     * 最后一个物品用空值清除，保留其余物品的槽位索引。
      *
      * @return 是否成功消耗
      */
@@ -295,13 +346,8 @@ public class InventoryManager {
         List<Item> bag = ch.getBagItems();
         for (int i = 0; i < bag.size(); i++) {
             Item it = bag.get(i);
-            if (it != null && itemId.equals(it.getId())) {
-                if (it.getCount() > 1) {
-                    it.setCount(it.getCount() - 1);
-                } else {
-                    bag.remove(i);
-                }
-                return true;
+            if (it != null && it.getCount() > 0 && itemId.equals(it.getId())) {
+                return removeQuantity(bag, i, it, 1);
             }
         }
         return false;
@@ -309,12 +355,12 @@ public class InventoryManager {
 
     /** 检查角色背包中是否有金刚钻 */
     public static boolean hasDiamondDrill(Character ch) {
-        return hasItem(ch, "diamond_drill");
+        return hasItem(ch, DIAMOND_DRILL);
     }
 
     /** 从角色背包消耗 1 个金刚钻 */
     public static boolean consumeDiamondDrill(Character ch) {
-        return consumeItem(ch, "diamond_drill");
+        return consumeItem(ch, DIAMOND_DRILL);
     }
 
     /**
@@ -327,17 +373,10 @@ public class InventoryManager {
      * @return 是否使用成功
      */
     public static boolean useConsumable(Character ch, List<Item> bag, ConsumableItem item, Context context) {
-        boolean success = ConsumableManager.executeOutBattle(ch, item, context);
-        if (!success) return false;
-        int index = findItemIndex(bag, item.getId());
-        if (index < 0) return false;
-        Item bagItem = bag.get(index);
-        if (bagItem != null && bagItem.getCount() > 1) {
-            bagItem.setCount(bagItem.getCount() - 1);
-        } else {
-            bag.set(index, null);
-        }
-        return true;
+        if (item == null || item.getCount() <= 0) return false;
+        int index = bag.indexOf(item);
+        return index >= 0 && ConsumableManager.executeOutBattle(ch, item, context)
+                && removeQuantity(bag, index, item, 1);
     }
 
     // ====================== 装备管理 ======================
@@ -368,79 +407,36 @@ public class InventoryManager {
         if (!(bagItem instanceof EquipItem)) return null;
 
         EquipItem newEquip = (EquipItem) bagItem;
-        EquipItem oldEquip = null;
-
-        if (slot == EquipSlot.RING) {
-            oldEquip = isLeftRing ? ch.getLeftRing() : ch.getRightRing();
-            ch.equipRing(newEquip, isLeftRing);
-        } else {
-            // 找到当前槽位的旧装备
-            for (EquipItem eq : ch.getEquippedItems()) {
-                if (eq != null && eq.getSlot() == slot) {
-                    oldEquip = eq;
-                    break;
-                }
-            }
-            ch.equip(newEquip);
-        }
-
-        bag.set(bagIndex, oldEquip != null ? oldEquip : null);
+        if (!canEquipToSlot(newEquip.getSlot(), slot)) return null;
+        EquipItem oldEquip = slot == EquipSlot.RING ? ch.equipRing(newEquip, isLeftRing) : ch.equip(newEquip);
+        bag.set(bagIndex, oldEquip);
         return oldEquip;
     }
 
-    /**
-     * 从角色卸下装备到背包。
-     *
-     * @return 是否成功卸下并放入背包
-     */
-    public static boolean unequipFromCharacter(Character ch, List<Item> bag,
-                                                EquipSlot slot, boolean isLeftRing) {
-        if (ch == null || bag == null) return false;
-        EquipItem removed;
-        if (slot == EquipSlot.RING) {
-            removed = isLeftRing ? ch.getLeftRing() : ch.getRightRing();
-            if (removed == null) return false;
-            ch.unequipRing(isLeftRing);
-        } else {
-            removed = null;
-            for (EquipItem eq : ch.getEquippedItems()) {
-                if (eq != null && eq.getSlot() == slot) {
-                    removed = eq;
-                    break;
-                }
-            }
-            if (removed == null) return false;
-            ch.unequip(slot);
-        }
-        return putItemIntoEmptySlot(bag, removed);
+    /** Moves an equipped item to the first free slot. A full bag leaves equipment unchanged. */
+    public static boolean unequipFromCharacter(Character ch, List<Item> bag, EquipSlot slot, boolean isLeftRing) {
+        return bag != null && unequipToSlot(ch, bag, slot, isLeftRing, findEmptySlot(bag));
     }
 
-    /**
-     * 自动选择合适槽位装备（含双戒指优先级策略）。
-     * 优先使用空槽位；戒指优先左戒后右戒。
-     *
-     * @return 是否成功装备
-     */
-    public static boolean autoEquipToCharacter(Character ch, List<Item> bag, int bagIndex,
-                                                EquipItem equip) {
-        if (ch == null || bag == null || equip == null) return false;
-        EquipSlot slot = equip.getSlot();
-        if (slot == null) return false;
+    /** Moves equipment to a specific free slot, as selected by a drag operation. */
+    public static boolean unequipToSlot(Character ch, List<Item> bag, EquipSlot slot,
+                                        boolean isLeftRing, int bagIndex) {
+        if (ch == null || bag == null || slot == null || bagIndex < 0 || bagIndex >= bag.size()
+                || bag.get(bagIndex) != null) return false;
+        EquipItem removed = slot == EquipSlot.RING ? ch.unequipRing(isLeftRing) : ch.unequip(slot);
+        if (removed == null) return false;
+        bag.set(bagIndex, removed);
+        return true;
+    }
 
-        if (slot == EquipSlot.RING) {
-            boolean leftEmpty = ch.getLeftRing() == null;
-            boolean rightEmpty = ch.getRightRing() == null;
-            if (leftEmpty) {
-                return equipToCharacter(ch, bag, bagIndex, EquipSlot.RING, true) != null || bag.get(bagIndex) == null;
-            } else if (rightEmpty) {
-                return equipToCharacter(ch, bag, bagIndex, EquipSlot.RING, false) != null || bag.get(bagIndex) == null;
-            } else {
-                // 双戒指都已满，默认顶替左戒
-                return equipToCharacter(ch, bag, bagIndex, EquipSlot.RING, true) != null || bag.get(bagIndex) == null;
-            }
-        } else {
-            return equipToCharacter(ch, bag, bagIndex, slot, false) != null || bag.get(bagIndex) == null;
-        }
+    /** Rings fill the left and then the right slot, replacing the left ring if both are occupied. */
+    public static boolean autoEquipToCharacter(Character ch, List<Item> bag, int bagIndex, EquipItem equip) {
+        if (ch == null || bag == null || equip == null || equip.getSlot() == null
+                || bagIndex < 0 || bagIndex >= bag.size()
+                || bag.get(bagIndex) != equip) return false;
+        boolean leftRing = ch.getLeftRing() == null || ch.getRightRing() != null;
+        equipToCharacter(ch, bag, bagIndex, equip.getSlot(), leftRing);
+        return true;
     }
 
     /**
@@ -464,69 +460,37 @@ public class InventoryManager {
 
     // ====================== 宝石管理 ======================
 
-    /**
-     * 将宝石镶嵌到装备上，自动扣除背包并同步角色装备状态。
-     *
-     * @param ch              角色（用于同步装备状态）
-     * @param bag             背包网格列表
-     * @param gemBagIndex     宝石在背包中的索引
-     * @param gem             宝石实例
-     * @param equip           目标装备
-     * @param equipSlotKey    装备所在槽位标识（EquipSlot.name() 或 "RING_LEFT"/"RING_RIGHT"）
-     * @return 是否镶嵌成功
-     */
+    /** Sockets one gem from the specified slot. The remaining stack owns a separate gem instance. */
     public static boolean socketGemToEquip(Character ch, List<Item> bag, int gemBagIndex,
-                                            GemItem gem, EquipItem equip, String equipSlotKey) {
-        if (!equip.socketGem(gem)) return false;
-
-        // 扣除宝石
-        Item bagItem = bag.get(gemBagIndex);
-        if (bagItem != null && bagItem.getCount() > 1) {
-            bagItem.setCount(bagItem.getCount() - 1);
-        } else {
-            bag.set(gemBagIndex, null);
-        }
-
-        // 同步角色装备状态
-        syncEquippedToCharacter(ch, equip, equipSlotKey);
-        return true;
+                                            GemItem gem, EquipItem equip) {
+        if (gem == null || gemBagIndex < 0 || gemBagIndex >= bag.size() || bag.get(gemBagIndex) != gem
+                || gem.getCount() <= 0 || !ownsEquipment(ch, bag, equip)) return false;
+        if (!equip.socketGem(gem.singleCopy())) return false;
+        return removeQuantity(bag, gemBagIndex, gem, 1);
     }
 
-    /**
-     * 从装备拆卸指定位置的宝石，自动消耗金刚钻并放入背包。
-     *
-     * @param ch        角色
-     * @param bag       背包网格列表
-     * @param equip     目标装备
-     * @param gemIndex  宝石在装备中的索引
-     * @param equipSlotKey 装备所在槽位标识
-     * @return 拆卸出的宝石（失败返回 null）
-     */
+    /** Removes the chosen gem and spends one drill. The last drill can free the destination slot. */
     @Nullable
-    public static GemItem unsocketGemFromEquip(Character ch, List<Item> bag, EquipItem equip,
-                                                int gemIndex, String equipSlotKey) {
-        GemItem removed = equip.unsocketGem(gemIndex);
-        if (removed == null) return null;
+    public static GemItem unsocketGemFromEquip(Character ch, List<Item> bag, EquipItem equip, GemItem gem) {
+        if (gem == null || !ownsEquipment(ch, bag, equip)) return null;
+        int gemIndex = equip.getSocketedGems().indexOf(gem);
+        int drillIndex = findItemIndex(bag, DIAMOND_DRILL);
+        if (gemIndex < 0 || drillIndex < 0) return null;
+        Item drill = bag.get(drillIndex);
+        if (drill.getCount() <= 0) return null;
+        // Older saves can contain a socketed stack through the former shared gem reference.
+        GemItem recovered = gem.getCount() == 1 ? gem : gem.singleCopy();
+        Insertion insertion = planInsertion(bag, Collections.singletonList(recovered));
+        if (insertion == null && drill.getCount() != 1) return null;
 
-        consumeDiamondDrill(ch);
-        putItemIntoEmptySlot(bag, removed);
-
-        // 同步角色装备状态
-        syncEquippedToCharacter(ch, equip, equipSlotKey);
-        return removed;
+        equip.unsocketGem(gemIndex);
+        if (insertion != null) insertion.commit();
+        removeQuantity(bag, drillIndex, drill, 1);
+        if (insertion == null) bag.set(drillIndex, recovered);
+        return recovered;
     }
 
-    /**
-     * 将装备状态同步回角色。
-     */
-    private static void syncEquippedToCharacter(Character ch, EquipItem equip, String equipSlotKey) {
-        if (ch == null || equip == null || equipSlotKey == null) return;
-        if ("RING_LEFT".equals(equipSlotKey)) {
-            ch.equipRing(equip, true);
-        } else if ("RING_RIGHT".equals(equipSlotKey)) {
-            ch.equipRing(equip, false);
-        } else {
-            ch.equip(equip);
-        }
+    private static boolean ownsEquipment(Character ch, List<Item> bag, EquipItem equip) {
+        return ch != null && equip != null && (bag.contains(equip) || ch.getEquippedItems().contains(equip));
     }
 }

@@ -98,7 +98,7 @@ public final class TradeBagBottomController {
             ((ViewGroup) sectionRoot).setClipToPadding(false);
         }
 
-        initDummyData();
+        bindInventory();
 
         tvPageInfo = sectionRoot.findViewById(R.id.tv_page_info);
         tvFilterInfo = sectionRoot.findViewById(R.id.tv_filter_info);
@@ -116,8 +116,8 @@ public final class TradeBagBottomController {
         setupDragAndDrop();
     }
 
-    private void initDummyData() {
-        allItems = InventoryGridSync.getSharedBagGrid(host.requireContext());
+    private void bindInventory() {
+        allItems = host.tradeCharacter().getBagItems();
         displayItems = allItems;
     }
 
@@ -147,42 +147,8 @@ public final class TradeBagBottomController {
 
     /** 从 {@link InventoryManager} 刷新网格显示（与背包页共用数据时调用） */
     public void reloadFromInventory() {
-        InventoryGridSync.reloadSharedGridFromManager(host.requireContext());
+        allItems = host.tradeCharacter().getBagItems();
         rebuildDisplayItems();
-        if (adapter != null) {
-            adapter.notifyDataSetChanged();
-        }
-    }
-
-    /** 商人购入放入背包 */
-    public boolean tryPutInFirstEmptySlot(@NonNull Item item) {
-        int cap = Math.min(InventoryGridSync.BAG_SLOT_COUNT, allItems.size());
-        for (int i = 0; i < cap; i++) {
-            if (allItems.get(i) == null) {
-                allItems.set(i, item);
-                rebuildDisplayItems();
-                if (adapter != null) {
-                    adapter.notifyDataSetChanged();
-                }
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** 与 {@link #tryPutInFirstEmptySlot} 使用相同的索引范围，用于估算可放入数量 */
-    public int countEmptySlots() {
-        int cap = Math.min(InventoryGridSync.BAG_SLOT_COUNT, allItems.size());
-        int n = 0;
-        for (int i = 0; i < cap; i++) {
-            if (allItems.get(i) == null) {
-                n++;
-            }
-        }
-        return n;
-    }
-
-    public void notifyDataChanged() {
         if (adapter != null) {
             adapter.notifyDataSetChanged();
         }
@@ -200,20 +166,17 @@ public final class TradeBagBottomController {
         }
     }
 
-    private void sellPlayerItem(int displayPosition, Item item) {
+    private void sellPlayerItem(Item item) {
         if (!canSellItems) {
             showFloatMsg("小贩表示不需要这些东西，你无法出售");
             return;
         }
         int realPos = findRealPositionInAllItems(item);
         if (realPos < 0) return;
-        SellItemDialog.show(host.requireActivity(), allItems, realPos, item,
-                () -> {
-                    rebuildDisplayItems();
-                    InventoryGridSync.flushSharedGridToManager(host.requireContext());
-                    adapter.notifyDataSetChanged();
-                },
-                host::addGoldFromSell);
+        SellItemDialog.show(host.requireActivity(), host.tradeCharacter(), realPos, item, () -> {
+            reloadFromInventory();
+            host.refreshGoldLabel();
+        });
     }
 
     private void setupRecyclerView() {
@@ -327,8 +290,7 @@ public final class TradeBagBottomController {
         btnNextPage.setOnClickListener(v -> goNextPage());
         btnCompactBag.setOnClickListener(v -> {
             InventoryManager.organizeBag(allItems);
-            adapter.notifyDataSetChanged();
-            InventoryGridSync.flushSharedGridToManager(host.requireContext());
+            reloadFromInventory();
             showFloatMsg("已整理并堆叠背包");
         });
         btnFilterSlot.setOnClickListener(this::showFilterMenu);
@@ -429,22 +391,11 @@ public final class TradeBagBottomController {
     }
 
     @Nullable
-    private EquipSlot resolveFilterSlotByViewId(int slotViewId) {
-        if (slotViewId == R.id.slot_weapon) return EquipSlot.WEAPON;
-        if (slotViewId == R.id.slot_helmet) return EquipSlot.HELMET;
-        if (slotViewId == R.id.slot_chest) return EquipSlot.CHEST;
-        if (slotViewId == R.id.slot_leggings) return EquipSlot.LEGGINGS;
-        if (slotViewId == R.id.slot_boots) return EquipSlot.BOOTS;
-        if (slotViewId == R.id.slot_necklace) return EquipSlot.NECKLACE;
-        if (slotViewId == R.id.slot_bracelet) return EquipSlot.BRACELET;
-        if (slotViewId == R.id.slot_ring_left || slotViewId == R.id.slot_ring_right) return EquipSlot.RING;
-        return null;
-    }
-
     private void applyFilter(@Nullable EquipSlot slot) {
         currentFilterSlot = slot;
         if (slot != null) {
-            compactItemsByFilter(slot);
+            InventoryManager.compactByEquipSlot(allItems, slot);
+            rebuildDisplayItems();
             currentPage = 1;
         }
         updateFilterButtonText();
@@ -455,30 +406,6 @@ public final class TradeBagBottomController {
             showFloatMsg("已筛选: " + getSlotLabel(slot));
         }
     }
-
-    private void compactItemsByFilter(@NonNull EquipSlot slot) {
-        int bagCapacity = InventoryGridSync.BAG_SLOT_COUNT;
-        List<Item> matches = new ArrayList<>();
-        List<Item> others = new ArrayList<>();
-
-        for (int i = 0; i < bagCapacity; i++) {
-            Item item = allItems.get(i);
-            if (item instanceof EquipItem && ((EquipItem) item).getSlot() == slot) {
-                matches.add(item);
-            } else {
-                others.add(item);
-            }
-        }
-
-        int writeIndex = 0;
-        for (Item item : matches) {
-            allItems.set(writeIndex++, item);
-        }
-        for (Item item : others) {
-            allItems.set(writeIndex++, item);
-        }
-    }
-
 
     private void updateFilterButtonText() {
         if (btnFilterSlot == null) return;
@@ -591,9 +518,7 @@ public final class TradeBagBottomController {
                             int realFromIdx = itemFrom != null ? findRealPositionInAllItems(itemFrom) : -1;
                             int realToIdx = itemTo != null ? findRealPositionInAllItems(itemTo) : -1;
                             if (realFromIdx >= 0 && realToIdx >= 0) {
-                                Item temp = allItems.get(realFromIdx);
-                                allItems.set(realFromIdx, allItems.get(realToIdx));
-                                allItems.set(realToIdx, temp);
+                                java.util.Collections.swap(allItems, realFromIdx, realToIdx);
                             }
                             rebuildDisplayItems();
                         }
@@ -953,14 +878,13 @@ public final class TradeBagBottomController {
                         ItemDetailDialog.show(host.requireContext(), item);
                         break;
                     case 2:
-                        sellPlayerItem(realPosition, item);
+                        sellPlayerItem(item);
                         break;
                     case 3:
                         int realIdx = findRealPositionInAllItems(item);
                         if (realIdx >= 0) {
-                            allItems.set(realIdx, null);
+                            InventoryManager.discardAt(allItems, realIdx);
                             rebuildDisplayItems();
-                            InventoryGridSync.flushSharedGridToManager(host.requireContext());
                             adapter.notifyDataSetChanged();
                             showFloatMsg("已丢弃" + item.getName());
                         }

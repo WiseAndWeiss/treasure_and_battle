@@ -13,6 +13,8 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 
 import com.example.treasure_and_battle.R;
+import com.example.treasure_and_battle.character.Character;
+import com.example.treasure_and_battle.manager.item.TradeService;
 import com.example.treasure_and_battle.model.item.Item;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -22,20 +24,13 @@ public final class SellItemDialog {
 
     private SellItemDialog() {}
 
-    private static int unitSellPrice(@NonNull Item item) {
-        if (item.getRarity() == null) {
-            return Math.max(0, item.getBaseValue());
-        }
-        return Math.round(item.getBaseValue() * item.getRarity().getSellPriceMultiplier());
-    }
-
     public static void show(
             @NonNull Context context,
-            @NonNull List<Item> bagSlots,
+            @NonNull Character character,
             int bagIndex,
             @NonNull Item item,
-            @Nullable Runnable onSold,
-            @Nullable java.util.function.IntConsumer onGoldEarned) {
+            @Nullable Runnable onSold) {
+        List<Item> bagSlots = character.getBagItems();
         if (bagIndex < 0 || bagIndex >= bagSlots.size()) {
             return;
         }
@@ -44,7 +39,7 @@ public final class SellItemDialog {
             return;
         }
 
-        int unit = unitSellPrice(item);
+        int unit = TradeService.unitSellPrice(item);
         if (unit <= 0) {
             FloatMsgOverlay.showFloatMsg(context, "该物品无法出售");
             return;
@@ -53,7 +48,7 @@ public final class SellItemDialog {
         boolean needsQuantityPicker = item.canStack() && item.getCount() > 1;
         if (!needsQuantityPicker) {
             int qty = item.getCount();
-            int pay = unit * qty;
+            long pay = (long) unit * qty;
             View simpleRoot = LayoutInflater.from(context).inflate(R.layout.dialog_treasure_alert, null, false);
             TextView st = simpleRoot.findViewById(R.id.tv_treasure_alert_title);
             TextView sm = simpleRoot.findViewById(R.id.tv_treasure_alert_message);
@@ -70,7 +65,7 @@ public final class SellItemDialog {
             AlertDialog simpleDlg = simple.create();
             neg.setOnClickListener(v -> simpleDlg.dismiss());
             pos.setOnClickListener(v -> {
-                if (trySellQuantity(context, bagSlots, bagIndex, item, qty, onSold, onGoldEarned)) {
+                if (trySellQuantity(context, character, bagIndex, item, qty, onSold)) {
                     simpleDlg.dismiss();
                 }
             });
@@ -127,7 +122,7 @@ public final class SellItemDialog {
         btnCancel.setOnClickListener(v -> dialog.dismiss());
         btnOk.setOnClickListener(v -> {
             int qty = seek.getProgress() + 1;
-            if (trySellQuantity(context, bagSlots, bagIndex, item, qty, onSold, onGoldEarned)) {
+            if (trySellQuantity(context, character, bagIndex, item, qty, onSold)) {
                 dialog.dismiss();
             }
         });
@@ -138,47 +133,26 @@ public final class SellItemDialog {
         }
     }
 
-    /**
-     * 不可堆叠或格内仅 1 个时使用简单确认；可堆叠且多个时由 {@link #show} 内 SeekBar 选择数量。
-     */
-    private static boolean trySellQuantity(
-            @NonNull Context context,
-            @NonNull List<Item> bagSlots,
-            int bagIndex,
-            @NonNull Item expectedItem,
-            int qty,
-            @Nullable Runnable onSold,
-            @Nullable java.util.function.IntConsumer onGoldEarned) {
-        if (bagIndex < 0 || bagIndex >= bagSlots.size()) {
-            return false;
+    private static boolean trySellQuantity(Context context, Character character, int bagIndex,
+                                           Item expectedItem, int quantity, @Nullable Runnable onSold) {
+        TradeService.Result result = TradeService.sell(character, bagIndex, expectedItem, quantity);
+        switch (result) {
+            case SUCCESS:
+                long amount = (long) TradeService.unitSellPrice(expectedItem) * quantity;
+                FloatMsgOverlay.showFloatMsg(context, "已出售，获得 " + amount + " 金币");
+                if (onSold != null) onSold.run();
+                return true;
+            case STALE_ITEM:
+                FloatMsgOverlay.showFloatMsg(context, "物品已变化");
+                return false;
+            case INVALID_QUANTITY:
+            case TOTAL_OVERFLOW:
+                FloatMsgOverlay.showFloatMsg(context, "数量无效");
+                return false;
+            default:
+                FloatMsgOverlay.showFloatMsg(context, "该物品无法出售");
+                return false;
         }
-        Item item = bagSlots.get(bagIndex);
-        if (item != expectedItem) {
-            FloatMsgOverlay.showFloatMsg(context, "物品已变化");
-            return false;
-        }
-        if (qty <= 0 || qty > item.getCount()) {
-            FloatMsgOverlay.showFloatMsg(context, "数量无效");
-            return false;
-        }
-        int unit = unitSellPrice(item);
-        if (unit <= 0) {
-            FloatMsgOverlay.showFloatMsg(context, "该物品无法出售");
-            return false;
-        }
-        int pay = unit * qty;
-        if (item.getCount() > qty) {
-            item.setCount(item.getCount() - qty);
-        } else {
-            bagSlots.set(bagIndex, null);
-        }
-        if (onGoldEarned != null) {
-            onGoldEarned.accept(pay);
-        }
-        FloatMsgOverlay.showFloatMsg(context, "已出售，获得 " + pay + " 金币");
-        if (onSold != null) {
-            onSold.run();
-        }
-        return true;
     }
+
 }

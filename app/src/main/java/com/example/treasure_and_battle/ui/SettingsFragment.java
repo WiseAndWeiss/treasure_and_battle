@@ -22,7 +22,6 @@ import com.example.treasure_and_battle.TreasureApp;
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.manager.game.GameManager;
 import com.example.treasure_and_battle.manager.battle.MonsterManager;
-import com.example.treasure_and_battle.manager.item.InventoryManager;
 import com.example.treasure_and_battle.model.common.Rarity;
 
 import java.util.List;
@@ -154,9 +153,7 @@ public class SettingsFragment extends Fragment {
         View btnDevSeedItems = view.findViewById(R.id.btn_dev_seed_items);
         if (btnDevSeedItems != null) {
             btnDevSeedItems.setOnClickListener(v -> {
-                InventoryManager.clearAll(PlayerCharacterHolder.getOrCreate(requireContext()).getBagItems());
-                InventoryGridSync.seedDemoItems(requireContext());
-                InventoryGridSync.reloadSharedGridFromManager(requireContext());
+                DebugCharacterGrants.seedDemoItems(requireContext());
                 FloatMsgOverlay.showFloatMsg(requireContext(), "已填充测试物品");
             });
         }

@@ -209,7 +209,7 @@ public class BagFragment extends Fragment {
         pbTachieExp = view.findViewById(R.id.pb_tachie_exp);
         tvTachieExpText = view.findViewById(R.id.tv_tachie_exp_text);
 
-        initDummyData();
+        allItems = PlayerCharacterHolder.getOrCreate(requireContext()).getBagItems();
         initMenuProviderFactory();
         setupRecyclerView();
         setupPagination();
@@ -234,15 +234,9 @@ public class BagFragment extends Fragment {
         refreshBagFromInventory();
     }
 
-    @Override
-    public void onPause() {
-        InventoryGridSync.flushSharedGridToManager(requireContext());
-        super.onPause();
-    }
-
-    /** 从 InventoryManager 拉取列表到共享网格并刷新显示 */
+    /** Refreshes the current character binding and redraws its slots. */
     private void refreshBagFromInventory() {
-        InventoryGridSync.reloadSharedGridFromManager(requireContext());
+        allItems = PlayerCharacterHolder.getOrCreate(requireContext()).getBagItems();
         if (adapter != null) {
             adapter.notifyDataSetChanged();
         }
@@ -328,10 +322,6 @@ public class BagFragment extends Fragment {
     }
 
     /** 将当前网格顺序写回 InventoryManager（交换格子、整理、装备移动等之后调用） */
-    private void persistSharedBagGridToInventory() {
-        InventoryGridSync.flushSharedGridToManager(requireContext());
-    }
-
     private void applyBagDragLayering(boolean dragging) {
         if (!isAdded()) {
             return;
@@ -395,10 +385,6 @@ public class BagFragment extends Fragment {
         }
     }
 
-    private void initDummyData() {
-        allItems = InventoryGridSync.getSharedBagGrid(requireContext());
-    }
-
     private void initMenuProviderFactory() {
         menuProviderFactory = new ItemMenuProviderFactory(
                 requireContext(),
@@ -418,11 +404,12 @@ public class BagFragment extends Fragment {
                             .create();
                     bagNeg.setOnClickListener(v -> d.dismiss());
                     bagPos.setOnClickListener(v -> {
-                        int index = InventoryManager.findItemIndex(allItems, item.getId());
-                        InventoryManager.discardAt(allItems, index);
-                        adapter.notifyDataSetChanged();
-                        persistSharedBagGridToInventory();
-                        showFloatMsg("已丢弃: " + item.getName());
+                        int index = allItems.indexOf(item);
+                        if (index >= 0) {
+                            InventoryManager.discardAt(allItems, index);
+                            adapter.notifyDataSetChanged();
+                            showFloatMsg("已丢弃: " + item.getName());
+                        }
                         d.dismiss();
                     });
                     d.show();
@@ -432,14 +419,13 @@ public class BagFragment extends Fragment {
                 }
         , false);
         menuProviderFactory.registerEquipment(equipItem -> {
-            int bagIndex = InventoryManager.findItemIndex(allItems, equipItem.getId());
+            int bagIndex = allItems.indexOf(equipItem);
             if (bagIndex >= 0) {
                 Character ch = PlayerCharacterHolder.getOrCreate(getContext());
                 boolean equipped = InventoryManager.autoEquipToCharacter(ch, allItems, bagIndex, equipItem);
                 if (equipped) {
                     loadEquippedFromCharacter();
                     adapter.notifyDataSetChanged();
-                    persistSharedBagGridToInventory();
                     showFloatMsg("已装备: " + equipItem.getName());
                 }
             }
@@ -459,12 +445,11 @@ public class BagFragment extends Fragment {
             Character ch = PlayerCharacterHolder.getOrCreate(getContext());
             if (InventoryManager.useConsumable(ch, allItems, consumableItem, getContext())) {
                 adapter.notifyDataSetChanged();
-                persistSharedBagGridToInventory();
                 showFloatMsg("已使用: " + consumableItem.getName());
             }
         });
         menuProviderFactory.registerGem(gemItem -> {
-            int bagIndex = InventoryManager.findItemIndex(allItems, gemItem.getId());
+            int bagIndex = allItems.indexOf(gemItem);
             if (bagIndex < 0) return;
             pendingGemItem = gemItem;
             pendingGemBagIndex = bagIndex;
@@ -683,19 +668,13 @@ public class BagFragment extends Fragment {
                             return true;
                         }
 
-                        allItems.set(realIndex, equipItem);
-                        equippedItems.remove(slotId);
-                        Character ch = PlayerCharacterHolder.getOrCreate(getContext());
+                        Character ch = PlayerCharacterHolder.getOrCreate(requireContext());
                         EquipSlot slot = viewIdToEquipSlot(slotId);
-                        if (slot == EquipSlot.RING) {
-                            if (slotId == R.id.slot_ring_left) ch.unequipRing(true);
-                            else ch.unequipRing(false);
-                        } else if (slot != null) {
-                            ch.unequip(slot);
-                        }
+                        boolean leftRing = slotId == R.id.slot_ring_left;
+                        if (!InventoryManager.unequipToSlot(ch, allItems, slot, leftRing, realIndex)) return true;
+                        equippedItems.remove(slotId);
                         updateEquipSlotView(slotId, null);
                         adapter.notifyDataSetChanged();
-                        persistSharedBagGridToInventory();
                         showFloatMsg("已拖拽卸下: " + equipItem.getName());
                         return true;
                     } finally {
@@ -809,7 +788,6 @@ public class BagFragment extends Fragment {
         btnCompactBag.setOnClickListener(v -> {
             organizeBag();
             adapter.notifyDataSetChanged();
-            persistSharedBagGridToInventory();
             showFloatMsg("已整理并堆叠背包");
         });
         btnFilterSlot.setOnClickListener(this::showFilterMenu);
@@ -930,9 +908,6 @@ public class BagFragment extends Fragment {
         }
         updateFilterButtonText();
         adapter.notifyDataSetChanged();
-        if (slot != null) {
-            persistSharedBagGridToInventory();
-        }
         if (slot == null) {
             showFloatMsg("已取消筛选");
         } else {
@@ -1049,9 +1024,7 @@ public class BagFragment extends Fragment {
                         int realTo = (currentPage - 1) * itemsPerPage + dragToUiPosition;
 
                         if (!handledEquipDrop && !handledGemDrop && realFrom != realTo) {
-                            Item temp = allItems.get(realFrom);
-                            allItems.set(realFrom, allItems.get(realTo));
-                            allItems.set(realTo, temp);
+                            java.util.Collections.swap(allItems, realFrom, realTo);
                         }
                     }
 
@@ -1067,7 +1040,6 @@ public class BagFragment extends Fragment {
                     lastDragCenterY = -1;
 
                     adapter.notifyDataSetChanged();
-                    persistSharedBagGridToInventory();
                     applyBagDragLayering(false);
                 }
             }
@@ -1238,9 +1210,8 @@ public class BagFragment extends Fragment {
                 return true;
             }
             Character ch = PlayerCharacterHolder.getOrCreate(getContext());
-            String slotKey = equipSlotKeyFromViewId(targetSlotViewId);
             boolean ok = InventoryManager.socketGemToEquip(ch, allItems, sourceIndex,
-                    pendingGemItem, targetEquip, slotKey);
+                    pendingGemItem, targetEquip);
             if (!ok) {
                 showFloatMsg("宝石槽已满");
                 cancelGemPending();
@@ -1250,7 +1221,6 @@ public class BagFragment extends Fragment {
             showFloatMsg("镶嵌成功: " + pendingGemItem.getName());
             cancelGemPending();
             adapter.notifyDataSetChanged();
-            persistSharedBagGridToInventory();
             return true;
         }
 
@@ -1302,9 +1272,8 @@ public class BagFragment extends Fragment {
         if (targetItem instanceof EquipItem) {
             Character ch = PlayerCharacterHolder.getOrCreate(getContext());
             int equipSlotViewId = findEquipSlotByEquipItem((EquipItem) targetItem);
-            String slotKey = equipSlotViewId != -1 ? equipSlotKeyFromViewId(equipSlotViewId) : null;
             boolean ok = InventoryManager.socketGemToEquip(ch, allItems, sourceIndex,
-                    pendingGemItem, (EquipItem) targetItem, slotKey);
+                    pendingGemItem, (EquipItem) targetItem);
             if (!ok) {
                 showFloatMsg("宝石槽已满");
                 cancelGemPending();
@@ -1316,7 +1285,6 @@ public class BagFragment extends Fragment {
             showFloatMsg("镶嵌成功: " + pendingGemItem.getName());
             cancelGemPending();
             adapter.notifyDataSetChanged();
-            persistSharedBagGridToInventory();
             return true;
         }
 
@@ -1498,16 +1466,16 @@ public class BagFragment extends Fragment {
                     pos.setOnClickListener(v3 -> {
                         Character ch = PlayerCharacterHolder.getOrCreate(getContext());
                         int slotViewId = findEquipSlotByEquipItem(equip);
-                        String slotKey = slotViewId != -1 ? equipSlotKeyFromViewId(slotViewId) : null;
                         com.example.treasure_and_battle.model.item.gem.GemItem removed =
-                                InventoryManager.unsocketGemFromEquip(ch, allItems, equip, position, slotKey);
+                                InventoryManager.unsocketGemFromEquip(ch, allItems, equip, gem);
                         if (removed != null) {
                             if (slotViewId != -1) {
                                 updateEquipSlotView(slotViewId, equip);
                             }
                             adapter.notifyDataSetChanged();
-                            persistSharedBagGridToInventory();
                             showFloatMsg("已拆卸: " + removed.getName());
+                        } else {
+                            showFloatMsg("无法拆卸，请检查背包空间及金刚钻");
                         }
                         confirmD.dismiss();
                         d.dismiss();
@@ -1556,7 +1524,6 @@ public class BagFragment extends Fragment {
                     equippedItems.remove(slotViewId);
                     updateEquipSlotView(slotViewId, null);
                     adapter.notifyDataSetChanged();
-                    persistSharedBagGridToInventory();
                     showFloatMsg("已卸下: " + item.getName());
                 } else {
                     showFloatMsg("背包已满，无法卸下");
@@ -1658,15 +1625,6 @@ public class BagFragment extends Fragment {
         if (slotViewId == R.id.slot_bracelet) return EquipSlot.BRACELET;
         if (slotViewId == R.id.slot_ring_left || slotViewId == R.id.slot_ring_right) return EquipSlot.RING;
         return null;
-    }
-
-    /** 将装备槽 View ID 转换为 InventoryManager 使用的槽位键 */
-    private static String equipSlotKeyFromViewId(int slotViewId) {
-        EquipSlot slot = viewIdToEquipSlot(slotViewId);
-        if (slot == EquipSlot.RING) {
-            return slotViewId == R.id.slot_ring_left ? "RING_LEFT" : "RING_RIGHT";
-        }
-        return slot != null ? slot.name() : null;
     }
 
     private class BagAdapter extends RecyclerView.Adapter<BagAdapter.ViewHolder> {

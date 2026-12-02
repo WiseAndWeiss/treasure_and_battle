@@ -9,6 +9,7 @@ import com.example.treasure_and_battle.model.item.equip.EquipSlot;
 import com.example.treasure_and_battle.model.item.Item;
 import com.example.treasure_and_battle.model.profession.Profession;
 import com.example.treasure_and_battle.manager.character.ProfessionManager;
+import com.example.treasure_and_battle.manager.item.InventoryManager;
 import com.example.treasure_and_battle.model.profession.ProfessionType;
 import com.example.treasure_and_battle.skill.Skill;
 import com.example.treasure_and_battle.skill.SkillTree;
@@ -65,8 +66,7 @@ public class Character {
     private int basePhysicalDef = 0;
     private int baseMagicalDef = 0;
 
-    /** 背包：125 格固定槽位，与 InventoryGridSync.BAG_SLOT_COUNT 一致 */
-    private final List<Item> bagItems = new ArrayList<Item>(125);
+    private final List<Item> bagItems = InventoryManager.newBag();
 
     public Character(int characterId, String name, ProfessionType professionType, Context context) {
         this.mContext = context;
@@ -82,10 +82,6 @@ public class Character {
         this.gold = 0;
         this.currentHp = this.baseMaxHp;
         this.currentMp = this.baseMaxMp;
-
-        for (int i = 0; i < 125; i++) {
-            bagItems.add(null);
-        }
     }
 
     // ========== 经验与升级 ==========
@@ -197,26 +193,20 @@ public class Character {
     public EquipItem equip(EquipItem item) {
         if (item == null) return null;
         if (item.getSlot() == EquipSlot.RING) {
-            EquipItem old = leftRing != null ? leftRing : rightRing;
-            if (leftRing == null) {
-                leftRing = item;
-            } else if (rightRing == null) {
-                rightRing = item;
-            } else {
-                leftRing = item;
-            }
-            return old;
+            return equipRing(item, leftRing == null || rightRing != null);
         }
         return equippedItems.put(item.getSlot(), item);
     }
 
-    public void equipRing(EquipItem item, boolean left) {
-        if (item == null || item.getSlot() != EquipSlot.RING) return;
+    public EquipItem equipRing(EquipItem item, boolean left) {
+        if (item == null || item.getSlot() != EquipSlot.RING) return null;
+        EquipItem previous = left ? leftRing : rightRing;
         if (left) {
             leftRing = item;
         } else {
             rightRing = item;
         }
+        return previous;
     }
 
     public EquipItem unequip(EquipSlot slot) {
@@ -383,6 +373,7 @@ public class Character {
     public int getAllocatedLuck() { return allocatedLuck; }
 
     /** 背包：125 格固定槽位列表 */
+    /** Shared inventory for this character. Change slot contents through InventoryManager. */
     public List<Item> getBagItems() { return bagItems; }
 
     void setLevel(int level) { this.level = level; }
@@ -539,7 +530,7 @@ public class Character {
         ch.copyEquippedFrom(eqMap, cd.leftRing, cd.rightRing);
 
         if (cd.bagItems != null) {
-            for (int i = 0; i < Math.min(cd.bagItems.size(), 125); i++) {
+            for (int i = 0; i < Math.min(cd.bagItems.size(), ch.bagItems.size()); i++) {
                 ch.bagItems.set(i, cd.bagItems.get(i));
             }
         }
