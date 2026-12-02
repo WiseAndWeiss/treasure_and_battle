@@ -4,6 +4,7 @@ import com.example.treasure_and_battle.battle.log.LogType;
 import com.example.treasure_and_battle.skill.active.ActiveSkill;
 import com.example.treasure_and_battle.skill.active.ActiveSkillTestBase;
 
+import org.junit.Before;
 import org.junit.Test;
 
 import static org.junit.Assert.*;
@@ -14,9 +15,17 @@ import static org.junit.Assert.*;
  */
 public class ActiveSkillSlashTest extends ActiveSkillTestBase {
 
+    @Before
+    @Override
+    public void setUp() {
+        super.setUp();
+        testPlayer.getBaseAttributes().physicalCritRate = 0f;
+        testPlayer.markAttributeCacheDirty();
+    }
+
     /**
-     * 测试等级1：100%物理伤害，0%破甲
-     * 预期：造成 (50 * 100% - 20防御) = 30点物理伤害
+     * 测试等级1：110%物理伤害，0%破甲
+     * 预期：造成 (50 * 110% - 20防御) = 35点物理伤害
      */
     @Test
     public void testSlashLevel1() {
@@ -28,10 +37,8 @@ public class ActiveSkillSlashTest extends ActiveSkillTestBase {
         int damage = executeSkillAndDamage(slash, testPlayer, testMonster);
 
         // Then
-        // 预期伤害：50(攻击) * 100% - 20(防御) = 30
-        int expectedDamage = 30;
-        assertTrue("等级1斩击应该造成 " + expectedDamage + " 点伤害，实际造成 " + damage,
-            Math.abs(damage - expectedDamage) <= 2); // 允许2点误差（可能有暴击）
+        // 预期伤害：50(攻击) * 110% - 20(防御) = 35
+        assertEquals("等级1无穿甲伤害", 35, damage);
 
         // 验证HP正确扣除
         assertEquals("怪物HP应该正确扣除", monsterHpBefore - damage, testMonster.getCurrentHp());
@@ -43,15 +50,12 @@ public class ActiveSkillSlashTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级3：110%物理伤害，7%破甲
-     * 预期：造成 (50 * 110% - 20防御) = 35点物理伤害 + (50 * 7%) = 3.5 ≈ 3点破甲伤害 = 38点总伤害
+     * 测试等级3：120%物理伤害，7%破甲
+     * 预期：造成 (50 * 120% - 20防御) + 向下取整(50 * 7%) = 43点总伤害
      */
     @Test
     public void testSlashLevel3() {
         // Given
-        testPlayer.getBaseAttributes().physicalCritRate = 0f;
-        testPlayer.markAttributeCacheDirty();
-        testPlayer.getFinalAttributes();
         ActiveSkill slash = createSkill("slash", 3);
         int monsterHpBefore = testMonster.getCurrentHp();
 
@@ -59,14 +63,7 @@ public class ActiveSkillSlashTest extends ActiveSkillTestBase {
         int damage = executeSkillAndDamage(slash, testPlayer, testMonster);
 
         // Then
-        // 物理伤害：50 * 110% - 20 = 35
-        // 破甲伤害：50 * 7% = 3.5 ≈ 3或4
-        int expectedPhysical = 35;
-        int expectedPiercing = (int) (50 * 7 / 100.0f);
-        int expectedTotal = expectedPhysical + expectedPiercing;
-
-        assertTrue("等级3斩击应该造成约 " + expectedTotal + " 点伤害，实际造成 " + damage,
-            Math.abs(damage - expectedTotal) <= 8);
+        assertEquals("等级3物理与穿甲伤害合计", 43, damage);
 
         assertEquals("怪物HP应该正确扣除", monsterHpBefore - damage, testMonster.getCurrentHp());
 
@@ -76,15 +73,12 @@ public class ActiveSkillSlashTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级5：120%物理伤害，15%破甲
-     * 预期：造成 (50 * 120% - 20防御) = 40点物理伤害 + (50 * 15%) = 7.5 ≈ 7点破甲伤害 = 47点总伤害
+     * 测试等级5：130%物理伤害，15%破甲
+     * 预期：造成 (50 * 130% - 20防御) + 向下取整(50 * 15%) = 52点总伤害
      */
     @Test
     public void testSlashLevel5() {
         // Given
-        testPlayer.getBaseAttributes().physicalCritRate = 0f;
-        testPlayer.markAttributeCacheDirty();
-        testPlayer.getFinalAttributes();
         ActiveSkill slash = createSkill("slash", 5);
         int monsterHpBefore = testMonster.getCurrentHp();
 
@@ -92,14 +86,7 @@ public class ActiveSkillSlashTest extends ActiveSkillTestBase {
         int damage = executeSkillAndDamage(slash, testPlayer, testMonster);
 
         // Then
-        // 物理伤害：50 * 120% - 20 = 40
-        // 破甲伤害：50 * 15% = 7.5 ≈ 7或8
-        int expectedPhysical = 40;
-        int expectedPiercing = (int) (50 * 15 / 100.0f);
-        int expectedTotal = expectedPhysical + expectedPiercing;
-
-        assertTrue("等级5斩击应该造成约 " + expectedTotal + " 点伤害，实际造成 " + damage,
-            Math.abs(damage - expectedTotal) <= 10);
+        assertEquals("等级5物理与穿甲伤害合计", 52, damage);
 
         assertEquals("怪物HP应该正确扣除", monsterHpBefore - damage, testMonster.getCurrentHp());
 
@@ -147,10 +134,8 @@ public class ActiveSkillSlashTest extends ActiveSkillTestBase {
         int damage = executeSkillAndDamage(slash, testPlayer, testMonster);
 
         // Then
-        // 无防御时：50 * 100% = 50点伤害
-        int expectedDamage = 50;
-        assertTrue("对0防御目标应该造成 " + expectedDamage + " 点伤害，实际造成 " + damage,
-            Math.abs(damage - expectedDamage) <= 2);
+        // 无防御时：50 * 110% = 55点伤害
+        assertEquals("无防御目标承受完整物理伤害", 55, damage);
         printBattleLogs();
     }
 }

@@ -36,11 +36,6 @@ public class PlayerTest {
         // 创建测试角色
         testCharacter = new Character(1, "测试角色", ProfessionType.WARRIOR, context);
 
-        // 分配一些天赋点
-        testCharacter.allocateTalentPoint("STRENGTH");
-        testCharacter.allocateTalentPoint("PHYSIQUE");
-        testCharacter.allocateTalentPoint("AGILITY");
-
         // 从角色生成玩家战斗快照
         testPlayer = testCharacter.generatePlayer();
     }
@@ -67,21 +62,20 @@ public class PlayerTest {
         assertEquals(2, baseAttr.magicalAtk);
         assertEquals(1, baseAttr.magicalDef);
         assertEquals(10, baseAttr.speed);
-        assertEquals(2, baseAttr.maxActionPoints);
+        assertEquals(3, baseAttr.maxActionPoints);
+        assertEquals(3, newPlayer.getCurrentActionPoints());
         assertEquals(0.9f, baseAttr.hitRate, 0.001f);
     }
 
     @Test
     public void testGeneratePlayer_WhenCreatedFromCharacter_CopiesAttributes() {
-        AttributeSet playerBaseAttr = testPlayer.getBaseAttributes();
+        testCharacter.gainExp(testCharacter.getExpToNextLevel());
+        assertTrue(testCharacter.allocateTalentPoint("STRENGTH"));
 
-        // 验证天赋点被复制
-        // assertEquals(1, playerBaseAttr.strength);
-        // assertEquals(1, playerBaseAttr.agility);
-        // assertEquals(0, playerBaseAttr.intelligence);
-        // assertEquals(0, playerBaseAttr.spirit);
-        // assertEquals(1, playerBaseAttr.physique);
-        // assertEquals(0, playerBaseAttr.luck);
+        AttributeSet playerBaseAttr = testCharacter.generatePlayer().getBaseAttributes();
+        assertEquals(2, playerBaseAttr.strength);
+        assertEquals(1, playerBaseAttr.agility);
+        assertEquals(1, playerBaseAttr.physique);
     }
 
     @Test
@@ -361,7 +355,7 @@ public class PlayerTest {
         assertEquals(2, attr.magicalAtk);
         assertEquals(1, attr.magicalDef);
         assertEquals(10, attr.speed);
-        assertEquals(2, attr.maxActionPoints);
+        assertEquals(3, attr.maxActionPoints);
         assertEquals(0.9f, attr.hitRate, 0.001f);
         assertEquals(1.0f, attr.goldBonus, 0.001f);
         assertEquals(1.0f, attr.expBonus, 0.001f);

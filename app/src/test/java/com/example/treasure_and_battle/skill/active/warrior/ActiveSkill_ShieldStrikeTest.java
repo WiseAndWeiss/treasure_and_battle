@@ -9,6 +9,7 @@ import com.example.treasure_and_battle.model.attribute.AttributeSet;
 import com.example.treasure_and_battle.skill.active.ActiveSkill;
 import com.example.treasure_and_battle.skill.active.ActiveSkillTestBase;
 
+import org.junit.Before;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -22,8 +23,16 @@ import static org.junit.Assert.*;
  */
 public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
 
+    @Before
+    @Override
+    public void setUp() {
+        super.setUp();
+        testPlayer.getBaseAttributes().physicalCritRate = 0f;
+        testPlayer.markAttributeCacheDirty();
+    }
+
     /**
-     * 测试等级1：90%基础伤害，无护盾情况
+     * 测试等级1：100%基础伤害，无护盾情况
      */
     @Test
     public void testShieldStrikeLevel1NoShield() {
@@ -35,9 +44,9 @@ public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
         int playerAtk = playerAttr.physicalAtk; // 50
         AttributeSet monsterAttr = testMonster.getFinalAttributes();
         int monsterDef = monsterAttr.physicalDef; // 20
-        int damagePercent = 90;
+        int damagePercent = 100;
 
-        // 预期伤害：50 * 90% - 20 = 45 - 20 = 25
+        // 预期伤害：50 * 100% - 20 = 30
         int expectedDamage = Math.max(1, (int) (playerAtk * damagePercent / 100.0f) - monsterDef);
 
         // When
@@ -46,10 +55,9 @@ public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
 
         // Then
         int actualDamage = monsterHpBefore - testMonster.getCurrentHp();
-        assertTrue("伤害应该约为" + expectedDamage + "，实际为" + actualDamage,
-            Math.abs(actualDamage - expectedDamage) <= 3);
+        assertEquals(expectedDamage, actualDamage);
 
-        // 验证没有施加虚弱buff（z=5%）
+        // 无护盾时仍施加持续两回合的虚弱。
         List<BaseBuff> buffs = testMonster.getActiveBuffList();
         WeaknessDebuff weaknessDebuff = (WeaknessDebuff) buffs.stream()
             .filter(buff -> buff instanceof WeaknessDebuff)
@@ -67,7 +75,7 @@ public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级5：110%基础伤害 + 护盾加成
+     * 测试等级5：150%基础伤害 + 护盾加成
      */
     @Test
     public void testShieldStrikeLevel5WithShield() {
@@ -88,11 +96,11 @@ public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
         int playerAtk = playerAttr.physicalAtk; // 50
         AttributeSet monsterAttr = testMonster.getFinalAttributes();
         int monsterDef = monsterAttr.physicalDef; // 20
-        int damagePercent = 110;
+        int damagePercent = 150;
         int shieldBonusPercent = 50;
         int shieldValue = 100;
 
-        // 预期伤害：基础50 * 110% - 20 = 35，护盾加成100 * 50% = 50，总计85
+        // 预期伤害：基础50 * 150% - 20 = 55，护盾加成100 * 50% = 50，总计105
         int expectedBaseDamage = Math.max(1, (int) (playerAtk * damagePercent / 100.0f) - monsterDef);
         int expectedShieldBonus = (int) (shieldValue * shieldBonusPercent / 100.0f);
         int expectedTotalDamage = expectedBaseDamage + expectedShieldBonus;
@@ -103,8 +111,7 @@ public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
 
         // Then
         int actualDamage = monsterHpBefore - testMonster.getCurrentHp();
-        assertTrue("伤害应该约为" + expectedTotalDamage + "，实际为" + actualDamage,
-            Math.abs(actualDamage - expectedTotalDamage) <= 5);
+        assertEquals(expectedTotalDamage, actualDamage);
 
         // 验证虚弱buff
         List<BaseBuff> buffs = testMonster.getActiveBuffList();
@@ -284,14 +291,14 @@ public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
         );
         testPlayer.getActiveBuffList().add(shieldBuff);
 
-        // 测试等级1（90%基础，25%护盾加成，5%虚弱）
+        // 测试等级1（100%基础，25%护盾加成，5%虚弱）
         testMonster.setCurrentHp(500);
         ActiveSkill skill1 = createSkill("shield_strike", 1);
         battleManager.executeSkill(testPlayer, skill1,
             Arrays.asList(testMonster), battleContext);
         int damage1 = 500 - testMonster.getCurrentHp();
 
-        // 测试等级5（110%基础，50%护盾加成，28%虚弱）
+        // 测试等级5（150%基础，50%护盾加成，28%虚弱）
         testMonster.setCurrentHp(500);
         testPlayer.getActiveBuffList().clear();
         battleContext.battleLogs.clear();
@@ -325,7 +332,7 @@ public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
         int playerAtk = playerAttr.physicalAtk; // 50
         AttributeSet monsterAttr = testMonster.getFinalAttributes();
         int monsterDef = monsterAttr.physicalDef; // 20
-        int damagePercent = 110;
+        int damagePercent = 150;
 
         // 预期伤害：只有基础伤害，没有护盾加成
         int expectedDamage = Math.max(1, (int) (playerAtk * damagePercent / 100.0f) - monsterDef);
@@ -336,13 +343,11 @@ public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
 
         // Then
         int actualDamage = monsterHpBefore - testMonster.getCurrentHp();
-        assertTrue("伤害应该约为基础伤害" + expectedDamage + "，实际为" + actualDamage,
-            Math.abs(actualDamage - expectedDamage) <= 3);
+        assertEquals("没有护盾时只造成基础伤害", expectedDamage, actualDamage);
 
         // 验证日志中不包含护盾加成信息
-        boolean hasShieldBonusLog = battleContext.battleLogs.stream()
-            .anyMatch(log -> log.getFormattedMessage().contains("护盾值转化为") ||
-                          log.getFormattedMessage().contains("护盾值 %d 转化为"));
+        assertFalse(battleContext.battleLogs.stream()
+            .anyMatch(log -> log.getFormattedMessage().contains("转化为")));
 
         // 但仍然应该施加虚弱buff
         List<BaseBuff> buffs = testMonster.getActiveBuffList();
@@ -389,13 +394,12 @@ public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
         int playerAtk = playerAttr.physicalAtk;
         AttributeSet monsterAttr = testMonster.getFinalAttributes();
         int monsterDef = monsterAttr.physicalDef;
-        int damagePercent = 100;
+        int damagePercent = 130;
 
         int expectedDamage = Math.max(1, (int) (playerAtk * damagePercent / 100.0f) - monsterDef);
         int actualDamage = monsterHpBefore - testMonster.getCurrentHp();
 
-        assertTrue("应该只有基础伤害，没有护盾加成",
-            Math.abs(actualDamage - expectedDamage) <= 3);
+        assertEquals("已耗尽的护盾不提供伤害加成", expectedDamage, actualDamage);
 
         printBattleLogs();
     }
@@ -493,15 +497,14 @@ public class ActiveSkill_ShieldStrikeTest extends ActiveSkillTestBase {
         int playerAtk = playerAttr.physicalAtk;
         AttributeSet monsterAttr = testMonster.getFinalAttributes();
         int monsterDef = monsterAttr.physicalDef;
-        int damagePercent = 110;
+        int damagePercent = 150;
 
         int expectedBaseDamage = Math.max(1, (int) (playerAtk * damagePercent / 100.0f) - monsterDef);
         int expectedTotalDamage = expectedBaseDamage + expectedShieldBonus;
 
         int actualDamage = monsterHpBefore - testMonster.getCurrentHp();
 
-        assertTrue("总伤害应该=基础伤害+护盾加成",
-            Math.abs(actualDamage - expectedTotalDamage) <= 3);
+        assertEquals("总伤害包含护盾加成", expectedTotalDamage, actualDamage);
 
         System.out.println("预期基础伤害: " + expectedBaseDamage);
         System.out.println("预期护盾加成: " + expectedShieldBonus);

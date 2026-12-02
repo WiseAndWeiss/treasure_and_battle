@@ -22,7 +22,7 @@ import static org.junit.Assert.*;
 public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
 
     /**
-     * 测试等级1：5%最大生命值护盾，6%双防提升
+     * 测试等级1：10%最大生命值护盾，10%双防提升
      */
     @Test
     public void testFirmAsRockLevel1() {
@@ -31,9 +31,9 @@ public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
         AttributeSet playerAttr = testPlayer.getFinalAttributes();
         int maxHp = playerAttr.maxHp; // 200
 
-        int expectedShieldPercent = 5;
-        int expectedShieldValue = (int) (maxHp * expectedShieldPercent / 100.0f); // 10点护盾
-        int expectedDefenseBoost = 6;
+        int expectedShieldPercent = 10;
+        int expectedShieldValue = (int) (maxHp * expectedShieldPercent / 100.0f); // 20点护盾
+        int expectedDefenseBoost = 10;
 
         int baseDef = playerAttr.physicalDef;
         int baseMdef = playerAttr.magicalDef;
@@ -60,8 +60,8 @@ public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
         int expectedDef = Math.round(baseDef * (1 + expectedDefenseBoost / 100.0f));
         int expectedMdef = Math.round(baseMdef * (1 + expectedDefenseBoost / 100.0f));
 
-        assertEquals("物理防御应该提升6%", expectedDef, finalAttr.physicalDef);
-        assertEquals("法术防御应该提升6%", expectedMdef, finalAttr.magicalDef);
+        assertEquals("物理防御应该提升10%", expectedDef, finalAttr.physicalDef);
+        assertEquals("法术防御应该提升10%", expectedMdef, finalAttr.magicalDef);
 
         // 验证日志
         assertLogContains(LogType.BUFF, "【坚如磐石】");
@@ -71,7 +71,7 @@ public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级5：20%最大生命值护盾，15%双防提升
+     * 测试等级5：24%最大生命值护盾，24%双防提升
      */
     @Test
     public void testFirmAsRockLevel5() {
@@ -80,9 +80,9 @@ public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
         AttributeSet playerAttr = testPlayer.getFinalAttributes();
         int maxHp = playerAttr.maxHp; // 200
 
-        int expectedShieldPercent = 20;
-        int expectedShieldValue = (int) (maxHp * expectedShieldPercent / 100.0f); // 40点护盾
-        int expectedDefenseBoost = 15;
+        int expectedShieldPercent = 24;
+        int expectedShieldValue = (int) (maxHp * expectedShieldPercent / 100.0f); // 48点护盾
+        int expectedDefenseBoost = 24;
 
         int baseDef = playerAttr.physicalDef;
         int baseMdef = playerAttr.magicalDef;
@@ -105,8 +105,8 @@ public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
         int expectedDef = Math.round(baseDef * (1 + expectedDefenseBoost / 100.0f));
         int expectedMdef = Math.round(baseMdef * (1 + expectedDefenseBoost / 100.0f));
 
-        assertEquals("物理防御应该提升15%", expectedDef, finalAttr.physicalDef);
-        assertEquals("法术防御应该提升15%", expectedMdef, finalAttr.magicalDef);
+        assertEquals("物理防御应该提升24%", expectedDef, finalAttr.physicalDef);
+        assertEquals("法术防御应该提升24%", expectedMdef, finalAttr.magicalDef);
 
         printBattleLogs();
     }
@@ -117,7 +117,7 @@ public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
     @Test
     public void testShieldAbsorption() {
         // Given
-        ActiveSkill firmAsRock = createSkill("firm_as_rock", 3); // 12%护盾 = 24点
+        ActiveSkill firmAsRock = createSkill("firm_as_rock", 3); // 15%护盾 = 30点
         testPlayer.setCurrentHp(200);
 
         battleManager.executeSkill(testPlayer, firmAsRock,
@@ -284,7 +284,7 @@ public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
         AttributeSet playerAttr = testPlayer.getFinalAttributes();
         int maxHp = playerAttr.maxHp; // 200
 
-        // 测试等级1（5%护盾，6%双防）
+        // 测试等级1（10%护盾，10%双防）
         testPlayer.getActiveBuffList().clear();
         battleContext.battleLogs.clear();
         ActiveSkill skill1 = createSkill("firm_as_rock", 1);
@@ -298,7 +298,7 @@ public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
             .orElse(null);
         int shieldValue1 = shieldBuff1.getStackCount();
 
-        // 测试等级5（20%护盾，15%双防）
+        // 测试等级5（24%护盾，24%双防）
         testPlayer.getActiveBuffList().clear();
         battleContext.battleLogs.clear();
         ActiveSkill skill5 = createSkill("firm_as_rock", 5);
@@ -325,11 +325,11 @@ public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
     @Test
     public void testShieldValueCalculation() {
         // Given
-        ActiveSkill firmAsRock = createSkill("firm_as_rock", 5); // 20%
-        AttributeSet playerAttr = testPlayer.getFinalAttributes();
-        int maxHp = playerAttr.maxHp; // 200
-
-        int expectedShieldValue = (int) (maxHp * 20 / 100.0f); // 40点
+        ActiveSkill firmAsRock = createSkill("firm_as_rock", 5);
+        // 验证按最大生命值而非当前生命值计算，且向下取整。
+        testPlayer.getBaseAttributes().maxHp = 237;
+        testPlayer.markAttributeCacheDirty();
+        testPlayer.setCurrentHp(100);
 
         // When
         battleManager.executeSkill(testPlayer, firmAsRock,
@@ -342,7 +342,8 @@ public class ActiveSkill_FirmAsRockTest extends ActiveSkillTestBase {
             .findFirst()
             .orElse(null);
 
-        assertEquals("护盾值应该为最大生命值的20%", expectedShieldValue, shieldBuff.getStackCount());
+        assertNotNull(shieldBuff);
+        assertEquals("最大生命237的24%向下取整", 56, shieldBuff.getStackCount());
     }
 
     /**

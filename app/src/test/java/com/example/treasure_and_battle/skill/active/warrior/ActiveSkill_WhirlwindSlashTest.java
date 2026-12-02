@@ -19,7 +19,6 @@ import static org.junit.Assert.*;
 /**
  * 旋风斩技能测试
  * 技能效果：消耗自身所有行动点，每消耗1点行动点对所有敌方单位造成一次x%物理攻击伤害
- * UPDATE: 2026-05-03 - Fixed all tests to pass
  */
 public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
 
@@ -32,7 +31,7 @@ public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级1：55%伤害，3次攻击（假设有3AP）
+     * 测试等级1：80%伤害，3次攻击（假设有3AP）
      */
     @Test
     public void testWhirlwindSlashLevel1() {
@@ -42,17 +41,10 @@ public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
         int initialMonsterHp = testMonster.getBaseAttributes().maxHp;
         testMonster.setCurrentHp(initialMonsterHp);
 
-        // 禁用暴击以获得确定性结果
-        testPlayer.getBaseAttributes().physicalCritRate = 0f;
-        testPlayer.markAttributeCacheDirty();
-
         AttributeSet monsterAttr = testMonster.getFinalAttributes();
         int monsterDef = monsterAttr.physicalDef;
         int playerAtk = testPlayer.getFinalAttributes().physicalAtk;
-        int damagePercent = 55;
-
-        System.err.println("怪物基础物防: " + testMonster.getBaseAttributes().physicalDef);
-        System.err.println("怪物最终物防: " + monsterAttr.physicalDef);
+        int damagePercent = 80;
 
         // 每次攻击的预期伤害
         int expectedDamagePerHit = Math.max(1, (int) (playerAtk * damagePercent / 100.0f) - monsterDef);
@@ -64,26 +56,11 @@ public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
         // Then - 验证AP被全部消耗
         assertEquals("应该消耗所有行动点", 0, testPlayer.getCurrentActionPoints());
 
-        // 验证总伤害（2次攻击，因为applyCastCost消耗1AP后只剩2AP）
+        // 基础施法消耗也算一次斩击，所以 3 AP 对应三次伤害。
         int totalDamageDealt = initialMonsterHp - testMonster.getCurrentHp();
         int expectedTotalDamage = expectedDamagePerHit * 3;
 
-        // 打印日志以便调试
-        System.err.println("玩家攻击: " + playerAtk);
-        System.err.println("怪物防御: " + monsterDef);
-        System.err.println("预期单次伤害: " + expectedDamagePerHit);
-        System.err.println("预期总伤害: " + expectedTotalDamage);
-        System.err.println("实际总伤害: " + totalDamageDealt);
-        System.err.println("怪物初始HP: " + initialMonsterHp);
-        System.err.println("怪物剩余HP: " + testMonster.getCurrentHp());
-
-        // 打印伤害日志
-        for (var log : battleContext.battleLogs) {
-            System.err.println("LOG (" + log.getType() + "): " + log.getFormattedMessage());
-        }
-
-        assertTrue("总伤害应该约为" + expectedTotalDamage,
-            Math.abs(totalDamageDealt - expectedTotalDamage) <= 5);
+        assertEquals("每点行动力对应一次伤害", expectedTotalDamage, totalDamageDealt);
 
         // 验证日志
         assertLogContains(LogType.ACTION, "【旋风斩】");
@@ -94,7 +71,7 @@ public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级5：85%伤害
+     * 测试等级5：120%伤害
      */
     @Test
     public void testWhirlwindSlashLevel5() {
@@ -106,7 +83,7 @@ public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
 
         int playerAtk = testPlayer.getFinalAttributes().physicalAtk;
         int monsterDef = testMonster.getFinalAttributes().physicalDef;
-        int damagePercent = 85;
+        int damagePercent = 120;
 
         int expectedDamagePerHit = Math.max(1, (int) (playerAtk * damagePercent / 100.0f) - monsterDef);
 
@@ -120,8 +97,7 @@ public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
         int totalDamageDealt = maxHp - testMonster.getCurrentHp();
         int expectedTotalDamage = expectedDamagePerHit * 2;
 
-        assertTrue("总伤害应该约为" + expectedTotalDamage,
-            Math.abs(totalDamageDealt - expectedTotalDamage) <= 5);
+        assertEquals("每点行动力对应一次伤害", expectedTotalDamage, totalDamageDealt);
 
         printBattleLogs();
     }
@@ -302,7 +278,7 @@ public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
 
         int playerAtk = testPlayer.getFinalAttributes().physicalAtk;
         int monsterDef = testMonster.getFinalAttributes().physicalDef;
-        int damagePercent = 75;
+        int damagePercent = 100;
 
         int expectedDamagePerHit = Math.max(1, (int) (playerAtk * damagePercent / 100.0f) - monsterDef);
 
@@ -314,8 +290,7 @@ public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
         int totalDamageDealt = initialMonsterHp - testMonster.getCurrentHp();
         int expectedTotalDamage = expectedDamagePerHit * 2;
 
-        assertTrue("总伤害应该约为" + expectedTotalDamage,
-            Math.abs(totalDamageDealt - expectedTotalDamage) <= 5);
+        assertEquals("每点行动力对应一次伤害", expectedTotalDamage, totalDamageDealt);
 
         printBattleLogs();
     }
@@ -327,7 +302,7 @@ public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
     public void testScalingByLevel() {
         testPlayer.setCurrentActionPoints(2);
 
-        // 测试等级1（55%）
+        // 测试等级1（80%）
         int maxHp = testMonster.getBaseAttributes().maxHp;
         testMonster.setCurrentHp(maxHp);
         ActiveSkill skill1 = createSkill("whirlwind_slash", 1);
@@ -335,7 +310,7 @@ public class ActiveSkill_WhirlwindSlashTest extends ActiveSkillTestBase {
             Arrays.asList(testMonster), battleContext);
         int damage1 = maxHp - testMonster.getCurrentHp();
 
-        // 测试等级5（85%）
+        // 测试等级5（120%）
         testMonster.setCurrentHp(maxHp);
         testPlayer.setCurrentActionPoints(2);
         battleContext.battleLogs.clear();
