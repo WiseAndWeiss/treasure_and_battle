@@ -137,6 +137,7 @@ public class BattleActivity extends AppCompatActivity {
     private String debugRaceId = null;
     private int debugMaxRarity = -1;
     private int debugCount = -1;
+    private Character demoCharacter;
     private static final int[] MONSTER_ICONS = {
             R.drawable.ic_map,
             R.drawable.ic_map,
@@ -242,7 +243,8 @@ public class BattleActivity extends AppCompatActivity {
         }
 
         Bundle extras = getIntent().getExtras();
-        if (extras != null) {
+        demoCharacter = DeveloperOptions.characterForDemo(this, extras);
+        if (demoCharacter != null && extras != null) {
             debugRaceId = extras.getString("debugRaceId");
             if (debugRaceId != null) {
                 debugMaxRarity = extras.getInt("debugMaxRarity", -1);
@@ -632,7 +634,7 @@ public class BattleActivity extends AppCompatActivity {
      * 开始新战斗：从 {@link PlayerCharacterHolder} 开新局。
      */
     private void initBattleSession() {
-        Character ch = PlayerCharacterHolder.getOrCreate(this);
+        Character ch = demoCharacter != null ? demoCharacter : PlayerCharacterHolder.getOrCreate(this);
         player = ch.generatePlayer();
         player.resetActionPoints();
 
@@ -667,7 +669,7 @@ public class BattleActivity extends AppCompatActivity {
 
             List<Monster> generated = mm.createMonstersFromTemplateIds(batch, playerLevel);
 
-            if (!batch.isEmpty() && !generated.isEmpty()) {
+            if (demoCharacter == null && !batch.isEmpty() && !generated.isEmpty()) {
                 String selectedRace = mm.getTemplate(batch.get(0)) != null
                         ? mm.getTemplate(batch.get(0)).getRaceId() : null;
                 if (selectedRace != null) {
@@ -2201,7 +2203,7 @@ public class BattleActivity extends AppCompatActivity {
         if (player.owner != null) {
             player.owner.syncFromPlayer(player);
         }
-        GameManager.getInstance(this).triggerAutoSave();
+        saveBattleProgress();
     }
 
     private void finishBattleAndExit() {
@@ -2483,16 +2485,19 @@ public class BattleActivity extends AppCompatActivity {
         }
     }
 
+    private void saveBattleProgress() {
+        if (demoCharacter == null) GameManager.getInstance(this).triggerAutoSave();
+    }
+
     private void onLootItemClick(int globalIndex) {
         if (globalIndex < 0 || globalIndex >= lootItems.size()) return;
         Item item = lootItems.get(globalIndex);
         if (item == null) return;
 
-        Character ch = PlayerCharacterHolder.getOrCreate(this);
-        List<Item> bag = ch.getBagItems();
+        List<Item> bag = player.owner.getBagItems();
         if (InventoryManager.addItem(bag, item)) {
             lootItems.remove(globalIndex);
-            GameManager.getInstance(this).triggerAutoSave();
+            saveBattleProgress();
             lootMaxPage = (lootItems.size() + LOOT_PAGE_SIZE - 1) / LOOT_PAGE_SIZE;
             if (lootCurrentPage >= lootMaxPage && lootMaxPage > 0) {
                 lootCurrentPage = lootMaxPage - 1;
@@ -2509,8 +2514,7 @@ public class BattleActivity extends AppCompatActivity {
     }
 
     private void onLootClaimAll() {
-        Character ch = PlayerCharacterHolder.getOrCreate(this);
-        List<Item> bag = ch.getBagItems();
+        List<Item> bag = player.owner.getBagItems();
         int claimed = 0;
         int total = lootItems.size();
 
@@ -2526,7 +2530,7 @@ public class BattleActivity extends AppCompatActivity {
         }
 
         if (claimed > 0) {
-            GameManager.getInstance(this).triggerAutoSave();
+            saveBattleProgress();
             lootMaxPage = (lootItems.size() + LOOT_PAGE_SIZE - 1) / LOOT_PAGE_SIZE;
             if (lootCurrentPage >= lootMaxPage && lootMaxPage > 0) {
                 lootCurrentPage = lootMaxPage - 1;
@@ -3079,4 +3083,3 @@ public class BattleActivity extends AppCompatActivity {
         }
     }
 }
- 

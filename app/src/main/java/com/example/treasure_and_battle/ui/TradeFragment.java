@@ -2,6 +2,7 @@ package com.example.treasure_and_battle.ui;
 
 import android.os.Bundle;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,23 +24,20 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.example.treasure_and_battle.R;
 import com.example.treasure_and_battle.drawable.TreasureStyleDrawable;
 import com.example.treasure_and_battle.utils.GameAssetIcons;
-import com.example.treasure_and_battle.utils.RandomUtils;
 import com.example.treasure_and_battle.character.Character;
+import com.example.treasure_and_battle.manager.game.GameManager;
 import com.example.treasure_and_battle.manager.item.EquipmentManager;
 import com.example.treasure_and_battle.manager.item.ItemManager;
+import com.example.treasure_and_battle.manager.item.MerchantSession;
 import com.example.treasure_and_battle.manager.item.TradeService;
 import com.example.treasure_and_battle.manager.item.TradeService.Offer;
 import com.example.treasure_and_battle.model.common.Rarity;
 import com.example.treasure_and_battle.model.item.Item;
 import com.example.treasure_and_battle.model.item.ItemType;
-import com.example.treasure_and_battle.model.item.consumable.ConsumableItem;
-import com.example.treasure_and_battle.model.item.equip.EquipItem;
-import com.example.treasure_and_battle.model.item.gem.GemItem;
-import com.example.treasure_and_battle.model.item.material.MaterialItem;
 import com.example.treasure_and_battle.model.merchant.MerchantConfig;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 
@@ -48,7 +46,9 @@ public class TradeFragment extends Fragment {
     public static final String TAG = "TradeFragment";
 
     private static final int MERCHANT_COLUMNS = 4;
-    private static final int MERCHANT_SLOT_COUNT = MERCHANT_COLUMNS * 2;
+    private static final int MERCHANT_SLOT_COUNT = MerchantSession.CAPACITY;
+    private static final String STOCK_SNAPSHOT = "merchant_stock";
+    private static final String BAG_VIEW_STATE = "trade_bag_view";
 
     private TextView tvGold;
     private TradeBagBottomController tradeBagBottom;
@@ -59,13 +59,54 @@ public class TradeFragment extends Fragment {
     @Nullable
     private MerchantAdapter merchantAdapter;
 
-    private final List<Offer> listings = new ArrayList<>();
-    private MerchantConfig.Type merchantType = null;
-    private final Random merchantRng = new Random();
+    private MerchantSession merchantSession;
+    private List<Offer> listings = Collections.emptyList();
+    private MerchantConfig.Type merchantType;
+    private Character demoCharacter;
 
     @NonNull
     Character tradeCharacter() {
-        return PlayerCharacterHolder.getOrCreate(requireContext());
+        return demoCharacter != null ? demoCharacter : PlayerCharacterHolder.getOrCreate(requireContext());
+    }
+
+    void saveTrade() {
+        if (demoCharacter == null) GameManager.getInstance(requireContext()).triggerAutoSave();
+    }
+
+    @Override
+    public void onCreate(@Nullable Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Bundle args = getArguments();
+        demoCharacter = DeveloperOptions.characterForDemo(requireContext(), args);
+        String type = args == null ? null : args.getString("merchant_type");
+        if (type != null) {
+            try {
+                merchantType = MerchantConfig.Type.valueOf(type);
+            } catch (IllegalArgumentException invalid) {
+                Log.w(TAG, "Unrecognized merchant type: " + type, invalid);
+            }
+        }
+
+        String snapshot = savedInstanceState == null ? null : savedInstanceState.getString(STOCK_SNAPSHOT);
+        if (snapshot == null) {
+            merchantSession = MerchantSession.open(merchantType, tradeCharacter().getLevel(), new Random(),
+                    EquipmentManager.getInstance(requireContext()), ItemManager.getInstance(requireContext()));
+        } else {
+            try {
+                merchantSession = MerchantSession.restore(snapshot);
+            } catch (RuntimeException invalid) {
+                Log.w(TAG, "Cannot restore merchant stock", invalid);
+                merchantSession = MerchantSession.empty();
+            }
+        }
+        listings = merchantSession.offers();
+    }
+
+    @Override
+    public void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putString(STOCK_SNAPSHOT, merchantSession.snapshot());
+        if (tradeBagBottom != null) outState.putBundle(BAG_VIEW_STATE, tradeBagBottom.saveViewState());
     }
 
     @Nullable
@@ -81,15 +122,6 @@ public class TradeFragment extends Fragment {
                 requireActivity().getSupportFragmentManager().popBackStack());
         refreshGoldLabel();
 
-        Bundle args = getArguments();
-        if (args != null && args.containsKey("merchant_type")) {
-            try {
-                merchantType = MerchantConfig.Type.valueOf(args.getString("merchant_type"));
-            } catch (IllegalArgumentException ignored) {
-                merchantType = null;
-            }
-        }
-
         View bagSection = view.findViewById(R.id.trade_bag_bottom_section);
         tradeBagBottom = new TradeBagBottomController(this, bagSection);
 
@@ -99,7 +131,9 @@ public class TradeFragment extends Fragment {
             tradeBagBottom.setCanSell(MerchantConfig.canSell(merchantType));
         }
 
-        buildMerchantListings();
+        if (savedInstanceState != null) {
+            tradeBagBottom.restoreViewState(savedInstanceState.getBundle(BAG_VIEW_STATE));
+        }
 
         rvMerchant = view.findViewById(R.id.rv_merchant);
         rvMerchant.setVisibility(View.INVISIBLE);
@@ -120,119 +154,16 @@ public class TradeFragment extends Fragment {
         }
     }
 
-    private static int unitBuyPriceForListing(@NonNull Item sample) {
-        return Math.max(1, Math.round(TradeService.unitSellPrice(sample) * 2.2f));
-    }
-
-    /** 固定 2×4 格：动态生成商人商品 */
-    private void buildMerchantListings() {
-        listings.clear();
-
-        if (merchantType != null) {
-            buildDynamicMerchantListings();
-        } else {
-            buildDefaultMerchantListings();
-        }
-
-        if (listings.size() > MERCHANT_SLOT_COUNT) {
-            listings.subList(MERCHANT_SLOT_COUNT, listings.size()).clear();
-        }
-    }
-
-    private void buildDynamicMerchantListings() {
-        EquipmentManager em = EquipmentManager.getInstance(requireContext());
-        ItemManager im = ItemManager.getInstance(requireContext());
-        List<MerchantConfig.MerchantSlot> slots = MerchantConfig.generateSlots(merchantType, merchantRng);
-
-        for (MerchantConfig.MerchantSlot slot : slots) {
-            Rarity rarity = slot.rarity;
-            ItemType type = slot.itemType;
-            int equipLevel = tradeCharacter().getLevel() + RandomUtils.getRandomInt(-3, 3);
-            equipLevel = Math.max(1, equipLevel);
-
-            if (type == ItemType.EQUIPMENT) {
-                EquipItem eq = em.generateRandomEquip(equipLevel, rarity);
-                if (eq != null) {
-                    int price = unitBuyPriceForListing(eq);
-                    listings.add(Offer.finiteStock(eq, price,
-                            eq::deepCopy, 1));
-                }
-            } else if (type == ItemType.GEM) {
-                GemItem gem = im.getRandomGemByRarity(rarity);
-                if (gem != null) {
-                    int price = unitBuyPriceForListing(gem);
-                    int stock = 1 + merchantRng.nextInt(5);
-                    final String gemId = gem.getId();
-                    listings.add(Offer.finiteStock(gem, price,
-                            () -> im.createGem(gemId), stock));
-                }
-            } else if (type == ItemType.CONSUMABLE) {
-                ConsumableItem cons = im.getRandomConsumableByRarity(rarity);
-                if (cons != null) {
-                    int price = unitBuyPriceForListing(cons);
-                    int stock = 1 + merchantRng.nextInt(8);
-                    final String consId = cons.getId();
-                    listings.add(Offer.finiteStock(cons, price,
-                            () -> im.createConsumable(consId), stock));
-                }
-            }
-        }
-    }
-
-    private void buildDefaultMerchantListings() {
-        EquipmentManager em = EquipmentManager.getInstance(requireContext());
-        ItemManager im = ItemManager.getInstance(requireContext());
-        int equipLevel = tradeCharacter().getLevel() + RandomUtils.getRandomInt(-3, 3);
-        equipLevel = Math.max(1, equipLevel);
-
-        addEquipListing(em, 1001, equipLevel, Rarity.COMMON, 1);
-        addEquipListing(em, 4001, equipLevel, Rarity.COMMON, 1);
-        addEquipListing(em, 3001, equipLevel, Rarity.COMMON, 1);
-
-        // 消耗品（consumable_config.json）
-        addConsumableListing(im, "potion_hp_small", 30);
-        addConsumableListing(im, "potion_mp_small", 30);
-        addConsumableListing(im, "potion_hp_medium", 20);
-
-        // 材料（material_config.json）
-        addMaterialListing(im, "slime_gel_common", 99);
-        addMaterialListing(im, "wolf_fang", 99);
-
-        if (listings.size() > MERCHANT_SLOT_COUNT) {
-            listings.subList(MERCHANT_SLOT_COUNT, listings.size()).clear();
-        }
-    }
-
-    private void addConsumableListing(@NonNull ItemManager im, @NonNull String consumableId, int merchantStock) {
-        ConsumableItem sample = im.createConsumable(consumableId);
-        if (sample == null) {
-            return;
-        }
-        sample.setCount(1);
-        int price = unitBuyPriceForListing(sample);
-        listings.add(Offer.finiteStock(sample, price,
-                () -> im.createConsumable(consumableId), merchantStock));
-    }
-
-    private void addMaterialListing(@NonNull ItemManager im, @NonNull String materialId, int merchantStock) {
-        MaterialItem sample = im.createMaterial(materialId);
-        if (sample == null) {
-            return;
-        }
-        sample.setCount(1);
-        int price = unitBuyPriceForListing(sample);
-        listings.add(Offer.finiteStock(sample, price,
-                () -> im.createMaterial(materialId), merchantStock));
-    }
-
-    private void addEquipListing(EquipmentManager em, int templateId, int level, Rarity rarity, int shopStock) {
-        EquipItem eq = em.generateEquip(templateId, level, rarity);
-        if (eq == null) {
-            return;
-        }
-        int price = unitBuyPriceForListing(eq);
-        listings.add(Offer.finiteStock(eq, price,
-                eq::deepCopy, shopStock));
+    @Override
+    public void onDestroyView() {
+        if (tradeBagBottom != null) tradeBagBottom.dispose();
+        tradeBagBottom = null;
+        if (rvMerchant != null) rvMerchant.setAdapter(null);
+        rvMerchant = null;
+        merchantAdapter = null;
+        merchantGridReady = false;
+        tvGold = null;
+        super.onDestroyView();
     }
 
     void refreshGoldLabel() {
@@ -322,6 +253,7 @@ public class TradeFragment extends Fragment {
         TradeService.Result result = TradeService.buy(tradeCharacter(), listing, quantity);
         switch (result) {
             case SUCCESS:
+                saveTrade();
                 if (tradeBagBottom != null) tradeBagBottom.reloadFromInventory();
                 refreshGoldLabel();
                 if (merchantAdapter != null) {

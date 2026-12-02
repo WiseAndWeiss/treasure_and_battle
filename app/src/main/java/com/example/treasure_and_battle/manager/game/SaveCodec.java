@@ -1,10 +1,7 @@
 package com.example.treasure_and_battle.manager.game;
 
 import com.example.treasure_and_battle.character.Character;
-import com.example.treasure_and_battle.manager.affix.AffixTypeAdapterFactory;
-import com.example.treasure_and_battle.manager.item.ItemTypeAdapterFactory;
 import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
@@ -16,10 +13,7 @@ final class SaveCodec {
     private static final int LEGACY_VERSION = 1;
     private static final int CURRENT_VERSION = 2;
 
-    private final Gson gson = new GsonBuilder()
-            .registerTypeAdapterFactory(new ItemTypeAdapterFactory())
-            .registerTypeAdapterFactory(new AffixTypeAdapterFactory())
-            .create();
+    private final Gson gson = GameSnapshotJson.gson();
 
     byte[] encode(Character.SaveData data) {
         validate(data);

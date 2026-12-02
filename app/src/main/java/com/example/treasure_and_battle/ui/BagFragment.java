@@ -72,8 +72,8 @@ public class BagFragment extends Fragment {
     private GridLayoutManager gridLayoutManager;
 
     private int currentPage = 1;
-    private final int totalPages = 5;
-    private final int itemsPerPage = 25;
+    private static final int totalPages = InventoryGrid.PAGE_COUNT;
+    private static final int itemsPerPage = InventoryGrid.PAGE_SIZE;
     @Nullable
     private EquipSlot currentFilterSlot = null;
     private static final int BAG_GRID_COLUMNS = BagGridCellSizer.GRID_COLUMNS;
@@ -81,6 +81,11 @@ public class BagFragment extends Fragment {
     private static final int BAG_CELL_SPACING_DP = BagGridCellSizer.CELL_SPACING_DP;
 
     private List<Item> allItems;
+    private final InventoryGrid grid = new InventoryGrid();
+    private ItemTouchHelper itemTouchHelper;
+    private Item draggedItem;
+    private static final String BAG_PAGE = "bag_page";
+    private static final String BAG_FILTER = "bag_filter";
 
     // 拖动翻页控制
     private Handler edgeScrollHandler = new Handler(Looper.getMainLooper());
@@ -138,7 +143,6 @@ public class BagFragment extends Fragment {
     private ItemMenuProviderFactory menuProviderFactory;
 
     private com.example.treasure_and_battle.model.item.gem.GemItem pendingGemItem;
-    private int pendingGemBagIndex = -1;
 
     private ImageView ivTachie;
     private boolean tachieJumpCooldown;
@@ -210,6 +214,12 @@ public class BagFragment extends Fragment {
         tvTachieExpText = view.findViewById(R.id.tv_tachie_exp_text);
 
         allItems = PlayerCharacterHolder.getOrCreate(requireContext()).getBagItems();
+        if (savedInstanceState != null) {
+            currentPage = Math.max(1, Math.min(totalPages, savedInstanceState.getInt(BAG_PAGE, 1)));
+            String filter = savedInstanceState.getString(BAG_FILTER);
+            currentFilterSlot = filter == null ? null : EquipSlot.valueOf(filter);
+        }
+        grid.bind(allItems, null, currentFilterSlot);
         initMenuProviderFactory();
         setupRecyclerView();
         setupPagination();
@@ -237,9 +247,7 @@ public class BagFragment extends Fragment {
     /** Refreshes the current character binding and redraws its slots. */
     private void refreshBagFromInventory() {
         allItems = PlayerCharacterHolder.getOrCreate(requireContext()).getBagItems();
-        if (adapter != null) {
-            adapter.notifyDataSetChanged();
-        }
+        refreshGrid();
         loadEquippedFromCharacter();
         refreshTachiePanel();
     }
@@ -267,7 +275,26 @@ public class BagFragment extends Fragment {
     }
 
     @Override
+    public void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(BAG_PAGE, currentPage);
+        if (currentFilterSlot != null) outState.putString(BAG_FILTER, currentFilterSlot.name());
+    }
+
+    private void refreshGrid() {
+        grid.bind(allItems, null, currentFilterSlot);
+        if (adapter != null) adapter.notifyDataSetChanged();
+    }
+
+    @Override
     public void onDestroyView() {
+        draggedItem = null;
+        dragStartPage = -1;
+        edgeScrollHandler.removeCallbacksAndMessages(null);
+        edgeScrollRunnable = null;
+        if (recyclerView != null) recyclerView.animate().cancel();
+        if (itemTouchHelper != null) itemTouchHelper.attachToRecyclerView(null);
+        itemTouchHelper = null;
         super.onDestroyView();
         if (ivTachie != null) {
             ivTachie.setImageDrawable(null);
@@ -407,7 +434,7 @@ public class BagFragment extends Fragment {
                         int index = allItems.indexOf(item);
                         if (index >= 0) {
                             InventoryManager.discardAt(allItems, index);
-                            adapter.notifyDataSetChanged();
+                            refreshGrid();
                             showFloatMsg("已丢弃: " + item.getName());
                         }
                         d.dismiss();
@@ -425,7 +452,7 @@ public class BagFragment extends Fragment {
                 boolean equipped = InventoryManager.autoEquipToCharacter(ch, allItems, bagIndex, equipItem);
                 if (equipped) {
                     loadEquippedFromCharacter();
-                    adapter.notifyDataSetChanged();
+                    refreshGrid();
                     showFloatMsg("已装备: " + equipItem.getName());
                 }
             }
@@ -444,7 +471,7 @@ public class BagFragment extends Fragment {
         menuProviderFactory.registerConsumable(consumableItem -> {
             Character ch = PlayerCharacterHolder.getOrCreate(getContext());
             if (InventoryManager.useConsumable(ch, allItems, consumableItem, getContext())) {
-                adapter.notifyDataSetChanged();
+                refreshGrid();
                 showFloatMsg("已使用: " + consumableItem.getName());
             }
         });
@@ -452,8 +479,7 @@ public class BagFragment extends Fragment {
             int bagIndex = allItems.indexOf(gemItem);
             if (bagIndex < 0) return;
             pendingGemItem = gemItem;
-            pendingGemBagIndex = bagIndex;
-            adapter.notifyDataSetChanged();
+            refreshGrid();
             showFloatMsg("拖动宝石到装备上进行镶嵌");
         });
         menuProviderFactory.registerMaterial();
@@ -661,7 +687,7 @@ public class BagFragment extends Fragment {
                             showFloatMsg("请拖到背包格子内再松手");
                             return true;
                         }
-                        int realIndex = (currentPage - 1) * itemsPerPage + targetPos;
+                        int realIndex = grid.slotAt(InventoryGrid.cell(currentPage, targetPos));
                         if (realIndex < 0 || realIndex >= allItems.size()) return true;
                         if (allItems.get(realIndex) != null) {
                             showFloatMsg("目标格子已有物品");
@@ -674,7 +700,7 @@ public class BagFragment extends Fragment {
                         if (!InventoryManager.unequipToSlot(ch, allItems, slot, leftRing, realIndex)) return true;
                         equippedItems.remove(slotId);
                         updateEquipSlotView(slotId, null);
-                        adapter.notifyDataSetChanged();
+                        refreshGrid();
                         showFloatMsg("已拖拽卸下: " + equipItem.getName());
                         return true;
                     } finally {
@@ -787,7 +813,7 @@ public class BagFragment extends Fragment {
         btnNextPage.setOnClickListener(v -> goNextPage());
         btnCompactBag.setOnClickListener(v -> {
             organizeBag();
-            adapter.notifyDataSetChanged();
+            refreshGrid();
             showFloatMsg("已整理并堆叠背包");
         });
         btnFilterSlot.setOnClickListener(this::showFilterMenu);
@@ -837,7 +863,7 @@ public class BagFragment extends Fragment {
     private void updatePageUI() {
         tvPageInfo.setText("第" + currentPage + "页 / 共" + totalPages + "页");
         updateFilterButtonText();
-        adapter.notifyDataSetChanged();
+        refreshGrid();
     }
 
     private void showFilterMenu(View anchor) {
@@ -901,13 +927,10 @@ public class BagFragment extends Fragment {
     }
 
     private void applyFilter(@Nullable EquipSlot slot) {
+        cancelGemPending();
         currentFilterSlot = slot;
-        if (slot != null) {
-            InventoryManager.compactByEquipSlot(allItems, slot);
-            currentPage = 1;
-        }
-        updateFilterButtonText();
-        adapter.notifyDataSetChanged();
+        currentPage = 1;
+        updatePageUI();
         if (slot == null) {
             showFloatMsg("已取消筛选");
         } else {
@@ -949,23 +972,13 @@ public class BagFragment extends Fragment {
         return "筛选";
     }
 
-    private boolean canDisplayByCurrentFilter(@Nullable Item item) {
-        if (currentFilterSlot == null) return true;
-        if (!(item instanceof EquipItem)) return false;
-        EquipSlot itemSlot = ((EquipItem) item).getSlot();
-        return itemSlot == currentFilterSlot;
-    }
-
     private void setupDragAndDrop() {
         ItemTouchHelper.Callback callback = new ItemTouchHelper.Callback() {
             @Override
             public int getMovementFlags(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder viewHolder) {
                 int uiPos = viewHolder.getAdapterPosition();
                 if (uiPos == RecyclerView.NO_POSITION) return makeMovementFlags(0, 0);
-                int realPos = (currentPage - 1) * itemsPerPage + uiPos;
-                if (realPos < 0 || realPos >= allItems.size()
-                        || allItems.get(realPos) == null
-                        || !canDisplayByCurrentFilter(allItems.get(realPos))) {
+                if (grid.itemAt(InventoryGrid.cell(currentPage, uiPos)) == null) {
                     return makeMovementFlags(0, 0);
                 }
                 int dragFlags = ItemTouchHelper.UP | ItemTouchHelper.DOWN | ItemTouchHelper.LEFT | ItemTouchHelper.RIGHT;
@@ -1002,6 +1015,7 @@ public class BagFragment extends Fragment {
                     currentDragHolder = viewHolder;
                     dragStartPage = currentPage;
                     dragStartUiPosition = viewHolder.getAdapterPosition();
+                    draggedItem = grid.itemAt(InventoryGrid.cell(dragStartPage, dragStartUiPosition));
                     dragToUiPosition = dragStartUiPosition;
                     dragStartCellLeft = viewHolder.itemView.getLeft();
                     dragStartCellTop = viewHolder.itemView.getTop();
@@ -1019,16 +1033,13 @@ public class BagFragment extends Fragment {
 
                     boolean handledEquipDrop = tryHandleDropToEquipSlot();
                     boolean handledGemDrop = tryHandleGemDropToBagEquip();
-                    if (dragStartPage != -1 && dragStartUiPosition != -1 && dragToUiPosition != -1) {
-                        int realFrom = (dragStartPage - 1) * itemsPerPage + dragStartUiPosition;
-                        int realTo = (currentPage - 1) * itemsPerPage + dragToUiPosition;
-
-                        if (!handledEquipDrop && !handledGemDrop && realFrom != realTo) {
-                            java.util.Collections.swap(allItems, realFrom, realTo);
-                        }
+                    if (!handledEquipDrop && !handledGemDrop) {
+                        grid.swap(InventoryGrid.cell(dragStartPage, dragStartUiPosition), draggedItem,
+                                InventoryGrid.cell(currentPage, dragToUiPosition));
                     }
 
                     currentDragHolder = null;
+                    draggedItem = null;
                     dragStartPage = -1;
                     dragStartUiPosition = -1;
                     dragToUiPosition = -1;
@@ -1039,7 +1050,7 @@ public class BagFragment extends Fragment {
                     lastDragCenterX = -1;
                     lastDragCenterY = -1;
 
-                    adapter.notifyDataSetChanged();
+                    refreshGrid();
                     applyBagDragLayering(false);
                 }
             }
@@ -1109,8 +1120,7 @@ public class BagFragment extends Fragment {
                         }
 
                         if (holeView != null) {
-                            int realPosition = (currentPage - 1) * itemsPerPage + dragStartUiPosition;
-                            Item holeItem = allItems.get(realPosition);
+                            Item holeItem = grid.itemAt(InventoryGrid.cell(currentPage, dragStartUiPosition));
 
                             if (holeItem == null) {
                                 holeHolder.tvItemName.setText("");
@@ -1181,7 +1191,7 @@ public class BagFragment extends Fragment {
             }
         };
 
-        ItemTouchHelper itemTouchHelper = new ItemTouchHelper(callback);
+        itemTouchHelper = new ItemTouchHelper(callback);
         itemTouchHelper.attachToRecyclerView(recyclerView);
     }
 
@@ -1194,12 +1204,13 @@ public class BagFragment extends Fragment {
             return false;
         }
 
-        int sourceIndex = (dragStartPage - 1) * itemsPerPage + dragStartUiPosition;
+        int sourceIndex = grid.slotAt(InventoryGrid.cell(dragStartPage, dragStartUiPosition));
         if (sourceIndex < 0 || sourceIndex >= allItems.size()) {
             return false;
         }
 
         Item sourceItem = allItems.get(sourceIndex);
+        if (sourceItem != draggedItem) return false;
 
         if (sourceItem instanceof com.example.treasure_and_battle.model.item.gem.GemItem
                 && pendingGemItem == sourceItem) {
@@ -1220,7 +1231,7 @@ public class BagFragment extends Fragment {
             updateEquipSlotView(targetSlotViewId, targetEquip);
             showFloatMsg("镶嵌成功: " + pendingGemItem.getName());
             cancelGemPending();
-            adapter.notifyDataSetChanged();
+            refreshGrid();
             return true;
         }
 
@@ -1248,10 +1259,11 @@ public class BagFragment extends Fragment {
         if (pendingGemItem == null || dragStartPage == -1 || dragStartUiPosition == -1) {
             return false;
         }
-        int sourceIndex = (dragStartPage - 1) * itemsPerPage + dragStartUiPosition;
+        int sourceIndex = grid.slotAt(InventoryGrid.cell(dragStartPage, dragStartUiPosition));
         if (sourceIndex < 0 || sourceIndex >= allItems.size()) return false;
 
         Item sourceItem = allItems.get(sourceIndex);
+        if (sourceItem != draggedItem) return false;
         if (!(sourceItem instanceof com.example.treasure_and_battle.model.item.gem.GemItem)
                 || pendingGemItem != sourceItem) {
             return false;
@@ -1262,7 +1274,7 @@ public class BagFragment extends Fragment {
             return true;
         }
 
-        int targetIndex = (currentPage - 1) * itemsPerPage + dragToUiPosition;
+        int targetIndex = grid.slotAt(InventoryGrid.cell(currentPage, dragToUiPosition));
         if (targetIndex < 0 || targetIndex >= allItems.size() || targetIndex == sourceIndex) {
             cancelGemPending();
             return true;
@@ -1284,7 +1296,7 @@ public class BagFragment extends Fragment {
             }
             showFloatMsg("镶嵌成功: " + pendingGemItem.getName());
             cancelGemPending();
-            adapter.notifyDataSetChanged();
+            refreshGrid();
             return true;
         }
 
@@ -1412,11 +1424,11 @@ public class BagFragment extends Fragment {
     }
 
     private void cancelGemPending() {
-        if (pendingGemItem != null && pendingGemBagIndex >= 0) {
-            adapter.notifyItemChanged(pendingGemBagIndex % itemsPerPage, "GEM_CANCEL");
-        }
+        int cell = grid.cellOf(pendingGemItem);
         pendingGemItem = null;
-        pendingGemBagIndex = -1;
+        if (cell >= 0 && cell / itemsPerPage == currentPage - 1) {
+            adapter.notifyItemChanged(cell % itemsPerPage, "GEM_CANCEL");
+        }
     }
 
     private void showUnsocketGemDialog(EquipItem equip) {
@@ -1472,7 +1484,7 @@ public class BagFragment extends Fragment {
                             if (slotViewId != -1) {
                                 updateEquipSlotView(slotViewId, equip);
                             }
-                            adapter.notifyDataSetChanged();
+                            refreshGrid();
                             showFloatMsg("已拆卸: " + removed.getName());
                         } else {
                             showFloatMsg("无法拆卸，请检查背包空间及金刚钻");
@@ -1523,7 +1535,7 @@ public class BagFragment extends Fragment {
                 if (InventoryManager.unequipFromCharacter(ch, allItems, slot, isLeftRing)) {
                     equippedItems.remove(slotViewId);
                     updateEquipSlotView(slotViewId, null);
-                    adapter.notifyDataSetChanged();
+                    refreshGrid();
                     showFloatMsg("已卸下: " + item.getName());
                 } else {
                     showFloatMsg("背包已满，无法卸下");
@@ -1692,9 +1704,7 @@ public class BagFragment extends Fragment {
         @Override
         public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
             applyCellLayoutParams(holder);
-            int realPosition = (currentPage - 1) * itemsPerPage + position;
-            Item sourceItem = allItems.get(realPosition);
-            Item item = canDisplayByCurrentFilter(sourceItem) ? sourceItem : null;
+            Item item = grid.itemAt(InventoryGrid.cell(currentPage, position));
 
             holder.itemView.setScaleX(1.0f);
             holder.itemView.setScaleY(1.0f);
@@ -1732,7 +1742,7 @@ public class BagFragment extends Fragment {
 
             holder.itemView.setOnClickListener(v -> {
                 if (item != null) {
-                    showItemMenu(v, realPosition, item);
+                    showItemMenu(v, item);
                 }
             });
 
@@ -1749,7 +1759,7 @@ public class BagFragment extends Fragment {
             return itemsPerPage;
         }
 
-        private void showItemMenu(View view, int realPosition, Item item) {
+        private void showItemMenu(View view, Item item) {
             List<ItemAction> actions = menuProviderFactory.getActions(item);
             if (actions.isEmpty()) return;
 

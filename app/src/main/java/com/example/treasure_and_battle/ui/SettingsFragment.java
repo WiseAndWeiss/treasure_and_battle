@@ -15,16 +15,11 @@ import android.widget.RadioGroup;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.widget.SwitchCompat;
 import androidx.fragment.app.Fragment;
-import androidx.fragment.app.FragmentManager;
 
 import com.example.treasure_and_battle.R;
 import com.example.treasure_and_battle.TreasureApp;
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.manager.game.GameManager;
-import com.example.treasure_and_battle.manager.battle.MonsterManager;
-import com.example.treasure_and_battle.model.common.Rarity;
-
-import java.util.List;
 
 public class SettingsFragment extends Fragment {
 
@@ -46,13 +41,6 @@ public class SettingsFragment extends Fragment {
             sharedPrefs.edit().putBoolean("showMapPoi", isChecked).apply();
         });
 
-        SwitchCompat switchDebug = view.findViewById(R.id.switch_debug);
-        boolean isDebug = sharedPrefs.getBoolean("debugMode", false);
-        switchDebug.setChecked(isDebug);
-        switchDebug.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            sharedPrefs.edit().putBoolean("debugMode", isChecked).apply();
-        });
-
         SwitchCompat switchToast = view.findViewById(R.id.switch_event_toast);
         boolean showToast = sharedPrefs.getBoolean("showEventToast", true);
         switchToast.setChecked(showToast);
@@ -67,20 +55,6 @@ public class SettingsFragment extends Fragment {
 
         savedRate = sharedPrefs.getInt("eventRate", 0);
         selectRadioSilently(savedRate);
-
-        View btnTrade = view.findViewById(R.id.btn_open_trade);
-        btnTrade.setOnClickListener(v -> {
-            FragmentManager fm = requireActivity().getSupportFragmentManager();
-            fm.beginTransaction()
-                    .setReorderingAllowed(true)
-                    .add(R.id.fragment_container, new TradeFragment(), TradeFragment.TAG)
-                    .hide(this)
-                    .addToBackStack("trade")
-                    .commit();
-        });
-
-        View btnBattle = view.findViewById(R.id.btn_open_battle);
-        btnBattle.setOnClickListener(v -> showDebugBattleDialog());
 
         View btnProfession = view.findViewById(R.id.btn_profession_select);
         btnProfession.setOnClickListener(v -> {
@@ -130,33 +104,7 @@ public class SettingsFragment extends Fragment {
             });
         }
 
-        View btnDebugExp = view.findViewById(R.id.btn_debug_gain_exp);
-        if (btnDebugExp != null) {
-            btnDebugExp.setOnClickListener(v ->
-                    DebugCharacterGrants.grantExp(requireContext(), 500_000));
-        }
-        View btnDebugTalent = view.findViewById(R.id.btn_debug_gain_talent);
-        if (btnDebugTalent != null) {
-            btnDebugTalent.setOnClickListener(v ->
-                    DebugCharacterGrants.grantTalentPoints(requireContext(), 20));
-        }
-        View btnDebugSkill = view.findViewById(R.id.btn_debug_gain_skill);
-        if (btnDebugSkill != null) {
-            btnDebugSkill.setOnClickListener(v ->
-                    DebugCharacterGrants.grantSkillPoints(requireContext(), 20));
-        }
-
-        view.findViewById(R.id.btn_debug_setup_test_character).setOnClickListener(v ->
-                DebugCharacterGrants.setupTestCharacter(requireContext()));
-
-        // TODO 后续在这里写设置项：音量、音效开关、存档重置
-        View btnDevSeedItems = view.findViewById(R.id.btn_dev_seed_items);
-        if (btnDevSeedItems != null) {
-            btnDevSeedItems.setOnClickListener(v -> {
-                DebugCharacterGrants.seedDemoItems(requireContext());
-                FloatMsgOverlay.showFloatMsg(requireContext(), "已填充测试物品");
-            });
-        }
+        DeveloperOptions.bind(this, view, sharedPrefs);
 
         view.findViewById(R.id.btn_set_amap_key).setOnClickListener(v -> showApiKeyDialog());
 
@@ -193,49 +141,6 @@ public class SettingsFragment extends Fragment {
                     .setOnCancelListener(d -> selectRadioSilently(savedRate))
                     .show();
         });
-    }
-
-    private void showDebugBattleDialog() {
-        MonsterManager mm = MonsterManager.getInstance(requireContext());
-        List<String> races = mm.getAvailableRacesForBattle();
-        String[] raceNames = races.toArray(new String[0]);
-        new AlertDialog.Builder(requireContext())
-                .setTitle("选择怪物种族")
-                .setItems(raceNames, (d, which) -> showRarityDialog(raceNames[which]))
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private void showRarityDialog(String raceId) {
-        MonsterManager mm = MonsterManager.getInstance(requireContext());
-        int maxR = mm.getMaxRarityForRace(raceId);
-        String[] rarityNames = new String[maxR + 1];
-        for (int i = 0; i <= maxR; i++) {
-            Rarity r = Rarity.fromId(i);
-            rarityNames[i] = r != null ? r.getDisplayName() : "Lv." + i;
-        }
-        new AlertDialog.Builder(requireContext())
-                .setTitle("选择最高稀有度（" + raceId + "）")
-                .setItems(rarityNames, (d, which) -> showCountDialog(raceId, which))
-                .setNegativeButton("返回", null)
-                .show();
-    }
-
-    private void showCountDialog(String raceId, int maxRarity) {
-        String[] countNames = {"1 只", "2 只", "3 只", "4 只", "5 只"};
-        new AlertDialog.Builder(requireContext())
-                .setTitle("选择怪物数量")
-                .setItems(countNames, (d, which) -> openBattleWithDebug(raceId, maxRarity, which + 1))
-                .setNegativeButton("返回", null)
-                .show();
-    }
-
-    private void openBattleWithDebug(String raceId, int maxRarity, int count) {
-        Intent intent = new Intent(getActivity(), BattleActivity.class);
-        intent.putExtra("debugRaceId", raceId);
-        intent.putExtra("debugMaxRarity", maxRarity);
-        intent.putExtra("debugCount", count);
-        startActivity(intent);
     }
 
     private void showApiKeyDialog() {

@@ -139,12 +139,12 @@ public class MapFragment extends Fragment {
         }
         applyRateSettings();
 
-        initDebugButton();
+        if (DeveloperOptions.hasTools()) initDebugButton();
 
         initIconOverlay();
         initCircleAnimOverlay();
         initEventPopup(inflater);
-        initDebugPopup();
+        if (DeveloperOptions.hasTools()) initDebugPopup();
         initMapClick();
         if (pendingBattle != null) showBattleEventPopup(pendingBattle);
 
@@ -966,7 +966,9 @@ public class MapFragment extends Fragment {
     }
 
     private void refreshDebugButton() {
-        btnDebug.setVisibility(mPrefs.getBoolean("debugMode", false) ? View.VISIBLE : View.GONE);
+        if (btnDebug != null) {
+            btnDebug.setVisibility(DeveloperOptions.mapToolsEnabled(mPrefs) ? View.VISIBLE : View.GONE);
+        }
     }
 
     private void stopMapCallbacks() {
@@ -974,7 +976,7 @@ public class MapFragment extends Fragment {
         mDebugCountdownRunnable = null;
         mCircleAnimRunnable = null;
         mIsPlayingCircleAnim = false;
-        btnDebug.setText("调试功能");
+        if (btnDebug != null) btnDebug.setText("调试功能");
         mCircleAnimOverlay.removeAllViews();
         hideEventPopup();
         hideDebugPopup();

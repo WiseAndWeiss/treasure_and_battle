@@ -12,19 +12,31 @@ import com.example.treasure_and_battle.model.common.Rarity;
 import com.example.treasure_and_battle.model.item.Item;
 import com.example.treasure_and_battle.model.item.equip.EquipItem;
 import com.example.treasure_and_battle.model.profession.Profession;
+import com.example.treasure_and_battle.model.profession.ProfessionType;
+import com.example.treasure_and_battle.skill.SkillTree;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 设置页等处的角色调试加资源（经验 / 天赋点 / 技能点）。
  */
-public final class DebugCharacterGrants {
+final class DebugCharacterGrants {
+    private static Character sandbox;
+
+    static synchronized Character character(Context context) {
+        if (sandbox == null) sandbox = new Character(0, "测试角色", ProfessionType.WARRIOR,
+                context.getApplicationContext());
+        return sandbox;
+    }
+
 
     private DebugCharacterGrants() {}
 
-    /** 向当前角色背包写入测试物品集 */
+    /** 向独立测试角色的背包写入测试物品集。 */
     public static void seedDemoItems(@NonNull Context context) {
-        List<Item> bag = PlayerCharacterHolder.getOrCreate(context).getBagItems();
+        List<Item> bag = character(context).getBagItems();
         InventoryManager.clearAll(bag);
 
         EquipmentManager em = EquipmentManager.getInstance(context);
@@ -99,7 +111,7 @@ public final class DebugCharacterGrants {
         if (exp <= 0) {
             return;
         }
-        Character character = PlayerCharacterHolder.getOrCreate(context);
+        Character character = character(context);
         character.gainExp(exp);
         FloatMsgOverlay.showFloatMsg(context, "已获得 " + exp + " 经验");
     }
@@ -108,7 +120,7 @@ public final class DebugCharacterGrants {
         if (amount <= 0) {
             return;
         }
-        Character character = PlayerCharacterHolder.getOrCreate(context);
+        Character character = character(context);
         character.addTalentPoints(amount);
         FloatMsgOverlay.showFloatMsg(context, "已获得 " + amount + " 天赋点");
     }
@@ -117,7 +129,7 @@ public final class DebugCharacterGrants {
         if (amount <= 0) {
             return;
         }
-        Character character = PlayerCharacterHolder.getOrCreate(context);
+        Character character = character(context);
         character.addSkillPoints(amount);
         FloatMsgOverlay.showFloatMsg(context, "已获得 " + amount + " 技能点");
     }
@@ -127,11 +139,11 @@ public final class DebugCharacterGrants {
      * 血量1000/1000，物理防御50，魔法防御50，所有技能升级到1级
      */
     public static void setupTestCharacter(@NonNull Context context) {
-        Character character = PlayerCharacterHolder.getOrCreate(context);
+        Character character = character(context);
 
         // 设置血量为1000
-        character.setCurrentHp(1000);
         character.setBaseMaxHp(1000);
+        character.setCurrentHp(1000);
 
         // 设置防御力为50
         character.setBasePhysicalDef(50);
@@ -139,35 +151,18 @@ public final class DebugCharacterGrants {
 
         // 将所有技能升级到1级
         Profession profession = character.getProfession();
-        upgradeAllSkillsToLevel1(profession);
+        installRankOne(profession.getActiveSkillTree());
+        installRankOne(profession.getPassiveSkillTree());
+        installRankOne(profession.getEventSkillTree());
 
         FloatMsgOverlay.showFloatMsg(context, "✅ 测试角色已设置\nHP:1000/1000 防御:50/50 技能:1级");
     }
 
-    /**
-     * 将所有技能升级到1级
-     */
-    private static void upgradeAllSkillsToLevel1(Profession profession) {
-        // 升级主动技能到1级
-        for (String skillId : profession.getProfessionAllActiveSkillIds()) {
-            if (!profession.getActiveSkillTree().isLearned(skillId)) {
-                // 如果未学习，调用levelUpSkill会自动学习并升级到1级
-                profession.getActiveSkillTree().levelUpSkill(skillId);
-            }
+    private static void installRankOne(SkillTree tree) {
+        Map<String, Integer> ranks = new LinkedHashMap<>();
+        for (String id : tree.getAllSkillIds()) {
+            ranks.put(id, 1);
         }
-
-        // 升级被动技能到1级
-        for (String skillId : profession.getProfessionAllPassiveSkillIds()) {
-            if (!profession.getPassiveSkillTree().isLearned(skillId)) {
-                profession.getPassiveSkillTree().levelUpSkill(skillId);
-            }
-        }
-
-        // 升级事件技能到1级
-        for (String skillId : profession.getProfessionAllEventSkillIds()) {
-            if (!profession.getEventSkillTree().isLearned(skillId)) {
-                profession.getEventSkillTree().levelUpSkill(skillId);
-            }
-        }
+        tree.restoreRanks(ranks, ranks.size());
     }
 }

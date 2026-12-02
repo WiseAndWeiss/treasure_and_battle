@@ -2,6 +2,7 @@ package com.example.treasure_and_battle.ui;
 
 import android.graphics.Canvas;
 import android.graphics.Rect;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
@@ -30,12 +31,10 @@ import com.example.treasure_and_battle.model.item.ItemType;
 import com.example.treasure_and_battle.model.item.equip.EquipItem;
 import com.example.treasure_and_battle.model.item.equip.EquipSlot;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 交易页背包下半部分：自 {@link BagFragment} 复制的逻辑与布局（{@link R.layout#include_bag_bottom_half}），
- * 独立物品列表，无装备栏、无拖入装备。
+ * 交易页的背包视图，使用与背包页相同的真实槽位映射。
  */
 public final class TradeBagBottomController {
 
@@ -54,8 +53,8 @@ public final class TradeBagBottomController {
     private GridLayoutManager gridLayoutManager;
 
     private int currentPage = 1;
-    private final int totalPages = 5;
-    private final int itemsPerPage = 25;
+    private static final int totalPages = InventoryGrid.PAGE_COUNT;
+    private static final int itemsPerPage = InventoryGrid.PAGE_SIZE;
     @Nullable
     private EquipSlot currentFilterSlot = null;
     private boolean canSellItems = true;
@@ -66,7 +65,9 @@ public final class TradeBagBottomController {
     private static final int BAG_CELL_SPACING_DP = BagGridCellSizer.CELL_SPACING_DP;
 
     private List<Item> allItems;
-    private List<Item> displayItems;
+    private final InventoryGrid grid = new InventoryGrid();
+    private ItemTouchHelper itemTouchHelper;
+    private Item draggedItem;
 
     // 拖动翻页控制
     private Handler edgeScrollHandler = new Handler(Looper.getMainLooper());
@@ -118,31 +119,37 @@ public final class TradeBagBottomController {
 
     private void bindInventory() {
         allItems = host.tradeCharacter().getBagItems();
-        displayItems = allItems;
+        rebuildDisplayItems();
     }
 
     private void rebuildDisplayItems() {
-        if (itemTypeFilter == null || itemTypeFilter.isEmpty()) {
-            displayItems = allItems;
-            return;
-        }
-        List<Item> compacted = new ArrayList<>();
-        for (Item item : allItems) {
-            if (item != null && itemTypeFilter.contains(item.getType())) {
-                compacted.add(item);
-            }
-        }
-        while (compacted.size() < allItems.size()) {
-            compacted.add(null);
-        }
-        displayItems = compacted;
+        grid.bind(allItems, itemTypeFilter, currentFilterSlot);
     }
 
-    private int findRealPositionInAllItems(@NonNull Item item) {
-        for (int i = 0; i < allItems.size(); i++) {
-            if (allItems.get(i) == item) return i;
-        }
-        return -1;
+    Bundle saveViewState() {
+        Bundle state = new Bundle();
+        state.putInt("page", currentPage);
+        if (currentFilterSlot != null) state.putString("filter", currentFilterSlot.name());
+        return state;
+    }
+
+    void restoreViewState(@Nullable Bundle state) {
+        if (state == null) return;
+        currentPage = Math.max(1, Math.min(totalPages, state.getInt("page", 1)));
+        String filter = state.getString("filter");
+        currentFilterSlot = filter == null ? null : EquipSlot.valueOf(filter);
+        rebuildDisplayItems();
+        updatePageUI();
+    }
+
+    void dispose() {
+        draggedItem = null;
+        dragStartPage = -1;
+        edgeScrollHandler.removeCallbacksAndMessages(null);
+        edgeScrollRunnable = null;
+        recyclerView.animate().cancel();
+        itemTouchHelper.attachToRecyclerView(null);
+        recyclerView.setAdapter(null);
     }
 
     /** 从 {@link InventoryManager} 刷新网格显示（与背包页共用数据时调用） */
@@ -171,9 +178,10 @@ public final class TradeBagBottomController {
             showFloatMsg("小贩表示不需要这些东西，你无法出售");
             return;
         }
-        int realPos = findRealPositionInAllItems(item);
+        int realPos = allItems.indexOf(item);
         if (realPos < 0) return;
         SellItemDialog.show(host.requireActivity(), host.tradeCharacter(), realPos, item, () -> {
+            host.saveTrade();
             reloadFromInventory();
             host.refreshGoldLabel();
         });
@@ -393,13 +401,9 @@ public final class TradeBagBottomController {
     @Nullable
     private void applyFilter(@Nullable EquipSlot slot) {
         currentFilterSlot = slot;
-        if (slot != null) {
-            InventoryManager.compactByEquipSlot(allItems, slot);
-            rebuildDisplayItems();
-            currentPage = 1;
-        }
-        updateFilterButtonText();
-        adapter.notifyDataSetChanged();
+        currentPage = 1;
+        rebuildDisplayItems();
+        updatePageUI();
         if (slot == null) {
             showFloatMsg("已取消筛选");
         } else {
@@ -437,24 +441,13 @@ public final class TradeBagBottomController {
         return "筛选";
     }
 
-    private boolean canDisplayByCurrentFilter(@Nullable Item item) {
-        if (item == null) return false;
-        if (currentFilterSlot == null) return true;
-        if (!(item instanceof EquipItem)) return false;
-        EquipSlot itemSlot = ((EquipItem) item).getSlot();
-        return itemSlot == currentFilterSlot;
-    }
-
     private void setupDragAndDrop() {
         ItemTouchHelper.Callback callback = new ItemTouchHelper.Callback() {
             @Override
             public int getMovementFlags(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder viewHolder) {
                 int uiPos = viewHolder.getAdapterPosition();
                 if (uiPos == RecyclerView.NO_POSITION) return makeMovementFlags(0, 0);
-                int realPos = (currentPage - 1) * itemsPerPage + uiPos;
-                if (realPos < 0 || realPos >= displayItems.size()
-                        || displayItems.get(realPos) == null
-                        || !canDisplayByCurrentFilter(displayItems.get(realPos))) {
+                if (grid.itemAt(InventoryGrid.cell(currentPage, uiPos)) == null) {
                     return makeMovementFlags(0, 0);
                 }
                 int dragFlags = ItemTouchHelper.UP | ItemTouchHelper.DOWN | ItemTouchHelper.LEFT | ItemTouchHelper.RIGHT;
@@ -491,6 +484,7 @@ public final class TradeBagBottomController {
                     currentDragHolder = viewHolder;
                     dragStartPage = currentPage;
                     dragStartUiPosition = viewHolder.getAdapterPosition();
+                    draggedItem = grid.itemAt(InventoryGrid.cell(dragStartPage, dragStartUiPosition));
                     dragToUiPosition = dragStartUiPosition;
                     dragStartCellLeft = viewHolder.itemView.getLeft();
                     dragStartCellTop = viewHolder.itemView.getTop();
@@ -507,24 +501,13 @@ public final class TradeBagBottomController {
                         dragToUiPosition = dragStartUiPosition;
                     }
 
-                    boolean handledEquipDrop = false;
-                    if (dragStartPage != -1 && dragStartUiPosition != -1 && dragToUiPosition != -1) {
-                        int realFrom = (dragStartPage - 1) * itemsPerPage + dragStartUiPosition;
-                        int realTo = (currentPage - 1) * itemsPerPage + dragToUiPosition;
-
-                        if (!handledEquipDrop && realFrom != realTo) {
-                            Item itemFrom = (realFrom >= 0 && realFrom < displayItems.size()) ? displayItems.get(realFrom) : null;
-                            Item itemTo = (realTo >= 0 && realTo < displayItems.size()) ? displayItems.get(realTo) : null;
-                            int realFromIdx = itemFrom != null ? findRealPositionInAllItems(itemFrom) : -1;
-                            int realToIdx = itemTo != null ? findRealPositionInAllItems(itemTo) : -1;
-                            if (realFromIdx >= 0 && realToIdx >= 0) {
-                                java.util.Collections.swap(allItems, realFromIdx, realToIdx);
-                            }
-                            rebuildDisplayItems();
-                        }
+                    if (grid.swap(InventoryGrid.cell(dragStartPage, dragStartUiPosition), draggedItem,
+                            InventoryGrid.cell(currentPage, dragToUiPosition))) {
+                        rebuildDisplayItems();
                     }
 
                     currentDragHolder = null;
+                    draggedItem = null;
                     dragStartPage = -1;
                     dragStartUiPosition = -1;
                     dragToUiPosition = -1;
@@ -611,8 +594,7 @@ public final class TradeBagBottomController {
                         }
 
                         if (holeView != null) {
-                            int realPosition = (currentPage - 1) * itemsPerPage + dragStartUiPosition;
-                            Item holeItem = allItems.get(realPosition);
+                            Item holeItem = grid.itemAt(InventoryGrid.cell(currentPage, dragStartUiPosition));
 
                             if (holeItem == null) {
                                 holeHolder.tvItemName.setText("");
@@ -683,7 +665,7 @@ public final class TradeBagBottomController {
             }
         };
 
-        ItemTouchHelper itemTouchHelper = new ItemTouchHelper(callback);
+        itemTouchHelper = new ItemTouchHelper(callback);
         itemTouchHelper.attachToRecyclerView(recyclerView);
     }
 
@@ -815,9 +797,7 @@ public final class TradeBagBottomController {
         @Override
         public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
             applyCellLayoutParams(holder);
-            int realPosition = (currentPage - 1) * itemsPerPage + position;
-            Item rawItem = realPosition < displayItems.size() ? displayItems.get(realPosition) : null;
-            final Item item = (rawItem != null && !canDisplayByCurrentFilter(rawItem)) ? null : rawItem;
+            Item item = grid.itemAt(InventoryGrid.cell(currentPage, position));
 
             holder.itemView.setScaleX(1.0f);
             holder.itemView.setScaleY(1.0f);
@@ -856,7 +836,7 @@ public final class TradeBagBottomController {
 
             holder.itemView.setOnClickListener(v -> {
                 if (item != null) {
-                    showItemMenu(v, realPosition, item);
+                    showItemMenu(v, item);
                 }
             });
         }
@@ -866,7 +846,7 @@ public final class TradeBagBottomController {
             return itemsPerPage;
         }
 
-        private void showItemMenu(View view, int realPosition, Item item) {
+        private void showItemMenu(View view, Item item) {
             PopupMenu popupMenu = new PopupMenu(host.requireContext(), view);
             popupMenu.getMenu().add(0, 1, 0, "查看详情");
             popupMenu.getMenu().add(0, 2, 0, "出售");
@@ -881,9 +861,10 @@ public final class TradeBagBottomController {
                         sellPlayerItem(item);
                         break;
                     case 3:
-                        int realIdx = findRealPositionInAllItems(item);
+                        int realIdx = allItems.indexOf(item);
                         if (realIdx >= 0) {
                             InventoryManager.discardAt(allItems, realIdx);
+                            host.saveTrade();
                             rebuildDisplayItems();
                             adapter.notifyDataSetChanged();
                             showFloatMsg("已丢弃" + item.getName());
