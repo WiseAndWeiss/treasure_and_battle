@@ -21,7 +21,9 @@ import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.example.treasure_and_battle.R;
+import com.example.treasure_and_battle.battle.EncounterRequest;
 import com.example.treasure_and_battle.character.Character;
+import com.example.treasure_and_battle.manager.battle.MonsterManager;
 import com.example.treasure_and_battle.event.handler.BaseEventHandler;
 import com.example.treasure_and_battle.event.handler.CampRestHandler;
 import com.example.treasure_and_battle.event.handler.CasinoHandler;
@@ -40,8 +42,12 @@ import com.example.treasure_and_battle.event.handler.TravelerHandler;
 import com.example.treasure_and_battle.event.handler.WishingWellHandler;
 
 import java.io.InputStream;
+import java.util.Random;
 
 public class NeutralEventActivity extends AppCompatActivity {
+    static final String GUARD_TEMPLATE_ID = "guard_template_id";
+    private static final String PENDING_ENCOUNTER = "pending_encounter";
+    private static final String PENDING_RESULT = "pending_result";
 
     private String eventKey;
     private LinearLayout llActionArea;
@@ -52,6 +58,7 @@ public class NeutralEventActivity extends AppCompatActivity {
     private TextView btnAction2;
 
     private BaseEventHandler currentHandler;
+    private EncounterRequest pendingEncounter;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -78,7 +85,24 @@ public class NeutralEventActivity extends AppCompatActivity {
         ((TextView) findViewById(R.id.tv_event_risk)).setText(risk != null ? risk : "无");
 
         loadEventBorder();
-        buildActionButtons();
+        if (savedInstanceState != null) {
+            pendingEncounter = EncounterNavigation.read(savedInstanceState.getParcelable(PENDING_ENCOUNTER));
+        }
+        if (pendingEncounter != null) {
+            showResult(savedInstanceState.getString(PENDING_RESULT, ""));
+            switchToBattleButton(pendingEncounter);
+        } else {
+            buildActionButtons();
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (pendingEncounter != null) {
+            outState.putParcelable(PENDING_ENCOUNTER, EncounterNavigation.write(new Intent(), pendingEncounter));
+            outState.putString(PENDING_RESULT, tvResult.getText().toString());
+        }
     }
 
     @Override
@@ -313,18 +337,21 @@ public class NeutralEventActivity extends AppCompatActivity {
         }
     }
 
-    private void switchToBattleButton() {
+    private void switchToBattleButton(EncounterRequest request) {
+        pendingEncounter = request;
         if (btnContinue != null) {
             btnContinue.setText("被迫进入战斗");
             btnContinue.setBackgroundResource(R.drawable.bg_tab_active);
             btnContinue.setTextColor(ContextCompat.getColor(this, R.color.tb_bg_dark));
-            btnContinue.setOnClickListener(v -> {
-                Intent r = new Intent();
-                r.putExtra("open_battle", true);
-                setResult(RESULT_OK, r);
-                finish();
-            });
+            btnContinue.setOnClickListener(v -> finishWithEncounter(request));
         }
+    }
+
+    private void finishWithEncounter(EncounterRequest request) {
+        if (isFinishing()) return;
+        pendingEncounter = null;
+        setResult(RESULT_OK, EncounterNavigation.write(new Intent(), request));
+        finish();
     }
 
     // ====================== ActivityUICallback ======================
@@ -336,17 +363,20 @@ public class NeutralEventActivity extends AppCompatActivity {
         @Override public void switchToForwardButton() {
             NeutralEventActivity.this.switchToForwardButton();
         }
-        @Override public void switchToBattleButton() {
-            NeutralEventActivity.this.switchToBattleButton();
+        @Override public void switchToBattleButton(EncounterRequest request) {
+            NeutralEventActivity.this.switchToBattleButton(request);
         }
         @Override public void finishEvent() {
             finish();
         }
-        @Override public void launchBattle() {
-            Intent result = new Intent();
-            result.putExtra("open_battle", true);
-            setResult(RESULT_OK, result);
-            finish();
+        @Override public void launchBattle(EncounterRequest request) {
+            finishWithEncounter(request);
+        }
+        @Override public int getGuardTemplateId() {
+            int guard = getIntent().getIntExtra(GUARD_TEMPLATE_ID, 0);
+            return guard > 0 ? guard
+                    : MonsterManager.getInstance(NeutralEventActivity.this)
+                            .pickRandomMonsterTemplateId(new Random());
         }
         @Override public View addButton(String text, int bgColor, View.OnClickListener listener) {
             return NeutralEventActivity.this.addActionButton(text, bgColor, listener);

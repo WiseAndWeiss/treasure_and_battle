@@ -44,7 +44,7 @@ import com.example.treasure_and_battle.battle.BattleContext.RevealedIntent;
 import com.example.treasure_and_battle.battle.log.BattleLogEntry;
 import com.example.treasure_and_battle.buff.BaseBuff;
 import com.example.treasure_and_battle.character.Character;
-import com.example.treasure_and_battle.manager.event.EventManager;
+import com.example.treasure_and_battle.battle.EncounterRequest;
 import com.example.treasure_and_battle.manager.game.GameManager;
 import com.example.treasure_and_battle.manager.battle.MonsterManager;
 import com.example.treasure_and_battle.ui.animation.BattleAnimationManager;
@@ -636,27 +636,24 @@ public class BattleActivity extends AppCompatActivity {
         player = ch.generatePlayer();
         player.resetActionPoints();
 
-        EventManager em = EventManager.getInstance(this);
-        Monster reservedMonster = em.getCurrentBattleMonster();
-        BattleContext.SurpriseDirection surprise = em.getCurrentBattleSurprise();
-        List<Monster> preGeneratedMonsters = em.getCurrentBattleMonsters();
+        EncounterRequest request = EncounterNavigation.read(getIntent());
+        MonsterManager mm = MonsterManager.getInstance(this);
+        List<Monster> preGeneratedMonsters = request == null ? Collections.emptyList()
+                : mm.createMonstersFromTemplateIds(request.templateIds(), request.scalingLevel());
+        BattleContext.SurpriseDirection surprise = preGeneratedMonsters.isEmpty()
+                ? BattleContext.SurpriseDirection.NONE : request.surprise();
 
         List<Monster> monsters = new ArrayList<>();
-        if (preGeneratedMonsters != null && !preGeneratedMonsters.isEmpty()) {
-            for (int i = 0; i < BATTLE_SLOT_COUNT; i++) monsters.add(null);
-            for (int k = 0; k < MONSTER_SLOT_INDEX.length && k < preGeneratedMonsters.size(); k++) {
-                monsters.set(MONSTER_SLOT_INDEX[k], preGeneratedMonsters.get(k));
+        for (int i = 0; i < BATTLE_SLOT_COUNT; i++) monsters.add(null);
+        if (!preGeneratedMonsters.isEmpty()) {
+            if (surprise != BattleContext.SurpriseDirection.NONE) {
+                monsters.set(1, preGeneratedMonsters.get(0));
+            } else {
+                for (int k = 0; k < MONSTER_SLOT_INDEX.length && k < preGeneratedMonsters.size(); k++) {
+                    monsters.set(MONSTER_SLOT_INDEX[k], preGeneratedMonsters.get(k));
+                }
             }
-            em.setCurrentBattleMonsters(null);
-        } else if (reservedMonster != null && surprise != BattleContext.SurpriseDirection.NONE) {
-            for (int i = 0; i < 5; i++) monsters.add(null);
-            monsters.set(1, reservedMonster);
-            em.setCurrentBattleMonster(null);
-            em.setCurrentBattleSurprise(BattleContext.SurpriseDirection.NONE);
         } else {
-            MonsterManager mm = MonsterManager.getInstance(this);
-            for (int i = 0; i < BATTLE_SLOT_COUNT; i++) monsters.add(null);
-
             int playerLevel = ch.getLevel();
             Random rng = new Random();
             List<Integer> batch;

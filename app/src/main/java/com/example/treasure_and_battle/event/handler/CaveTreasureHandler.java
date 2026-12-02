@@ -83,10 +83,10 @@ public class CaveTreasureHandler extends BaseEventHandler {
             NeutralEventResolver.CaveTreasureStepResult stepResult =
                     NeutralEventResolver.resolveCaveTreasureStep(3, ch, ui.getContext());
 
-            if (stepResult.isBattle) {
+            if (stepResult.encounter != null) {
                 btn1Text = "洞穴里有一只猛兽，你被迫与它战斗！";
                 btn1Color = 0xFFE53935;
-                btn1Listener = v -> ui.launchBattle();
+                btn1Listener = v -> ui.launchBattle(stepResult.encounter);
             } else {
                 String bonusDisplay = stepResult.bonusItemName;
                 btn1Text = "你找到了不知谁遗弃的珠宝，你发财了！（金币+" + stepResult.goldFound

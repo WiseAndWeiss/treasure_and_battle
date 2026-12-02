@@ -9,11 +9,14 @@ import com.example.treasure_and_battle.buff.impl.defensive.ShieldBuff;
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.manager.battle.BuffManager;
 import com.example.treasure_and_battle.manager.battle.DamageManager;
+import com.example.treasure_and_battle.manager.event.EventManager;
 import com.example.treasure_and_battle.model.attribute.AttributeSet;
 import com.example.treasure_and_battle.model.buff.BuffType;
 import com.example.treasure_and_battle.model.common.Rarity;
 import com.example.treasure_and_battle.model.entity.Monster;
 import com.example.treasure_and_battle.model.entity.Player;
+import com.example.treasure_and_battle.model.event.EventType;
+import com.example.treasure_and_battle.model.event.GeoPoint;
 import com.example.treasure_and_battle.model.item.consumable.ConsumableItem;
 import com.example.treasure_and_battle.model.item.consumable.ConsumableItem.BuffEntry;
 import com.example.treasure_and_battle.model.item.consumable.ConsumableItem.DebuffEntry;
@@ -1334,6 +1337,9 @@ public class ConsumableManagerTest {
 
     @Test
     public void utilityOutBattle_SpawnMonsterEventUtility() {
+        EventManager events = EventManager.getInstance(context);
+        events.clearAllEvents();
+        events.updateCurrentPosition(new GeoPoint(39.9, 116.4));
         Effect e = new Effect(EffectType.UTILITY_ACTIVE);
         e.utilityId = "SPAWN_MONSTER_EVENT";
 
@@ -1343,10 +1349,14 @@ public class ConsumableManagerTest {
         boolean result = ConsumableManager.executeOutBattle(testCharacter, item, context);
 
         assertTrue("怪物事件utility应执行", result);
+        assertEquals(EventType.BATTLE, events.getEvents().get(0).type());
     }
 
     @Test
     public void utilityOutBattle_SpawnTreasureEventUtility() {
+        EventManager events = EventManager.getInstance(context);
+        events.clearAllEvents();
+        events.updateCurrentPosition(new GeoPoint(39.9, 116.4));
         Effect e = new Effect(EffectType.UTILITY_ACTIVE);
         e.utilityId = "SPAWN_TREASURE_EVENT";
 
@@ -1356,6 +1366,7 @@ public class ConsumableManagerTest {
         boolean result = ConsumableManager.executeOutBattle(testCharacter, item, context);
 
         assertTrue("宝物事件utility应执行", result);
+        assertEquals(EventType.BENEFIT, events.getEvents().get(0).type());
     }
 
     // ====================== utilityInBattle 测试 ======================

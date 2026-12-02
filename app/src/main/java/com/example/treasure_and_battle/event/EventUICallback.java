@@ -3,6 +3,7 @@ package com.example.treasure_and_battle.event;
 import android.content.Context;
 import android.view.View;
 
+import com.example.treasure_and_battle.battle.EncounterRequest;
 import com.example.treasure_and_battle.character.Character;
 
 /**
@@ -18,13 +19,16 @@ public interface EventUICallback {
     void switchToForwardButton();
 
     /** 将底部按钮切换为"被迫进入战斗"模式 */
-    void switchToBattleButton();
+    void switchToBattleButton(EncounterRequest request);
 
     /** 关闭当前事件 Activity */
     void finishEvent();
 
     /** 发起战斗（设置结果码并关闭 Activity） */
-    void launchBattle();
+    void launchBattle(EncounterRequest request);
+
+    /** Returns the selected guardian template, or zero when no monster is available. */
+    int getGuardTemplateId();
 
     /** 添加一个操作按钮到按钮区，返回创建的 View */
     View addButton(String text, int bgColor, View.OnClickListener listener);

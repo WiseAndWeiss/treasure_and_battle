@@ -51,6 +51,7 @@ public class EventConfig {
         }
 
         public String getType() { return type; }
+        public EventType category() { return EventType.valueOf(type); }
         public void setType(String type) { this.type = type; }
         public int getWeight() { return weight; }
         public void setWeight(int weight) { this.weight = weight; }

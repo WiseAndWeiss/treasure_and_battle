@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -19,7 +20,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.constraintlayout.widget.ConstraintLayout;
-import androidx.core.app.ActivityCompat;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
@@ -44,39 +45,48 @@ import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.MyLocationStyle;
 import com.example.treasure_and_battle.R;
 import com.example.treasure_and_battle.TreasureApp;
+import com.example.treasure_and_battle.battle.BattleContext;
+import com.example.treasure_and_battle.battle.EncounterRequest;
+import com.example.treasure_and_battle.event.EventSchedule;
 import com.example.treasure_and_battle.manager.event.EventManager;
+import com.example.treasure_and_battle.manager.event.EventManager.MapEvent;
 import com.example.treasure_and_battle.manager.game.GameManager;
 import com.example.treasure_and_battle.manager.battle.MonsterManager;
 import com.example.treasure_and_battle.model.common.Rarity;
-import com.example.treasure_and_battle.model.entity.Monster;
 import com.example.treasure_and_battle.model.entity.MonsterTemplate;
 import com.example.treasure_and_battle.model.event.EventConfig;
-import com.example.treasure_and_battle.utils.GeoUtils;
+import com.example.treasure_and_battle.model.event.EventType;
+import com.example.treasure_and_battle.model.event.GeoPoint;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.io.InputStream;
 
 public class MapFragment extends Fragment {
+    static final String EVENT_RATE_CHANGED = "event_rate_changed";
 
     private MapView mMapView;
     private AMap mAMap;
     private AMapLocationClient mLocationClient;
-    private AMapLocationClientOption mLocationOption;
-    private MyLocationStyle myLocationStyle;
     private boolean isFirstLocate = true;
+    private boolean mapActive;
+    private boolean locationRequested;
     private Circle mPerceptionCircle;
     private static final int PERCEPTION_RADIUS = 20;
     private Button btnDebug;
 
-    private Handler mMainHandler = new Handler(Looper.getMainLooper());
-    private Runnable mGenerateEventRunnable;
-    private Runnable mCheckExpireRunnable;
-    private Runnable mBattleCountdownRunnable;
+    private static final String GENERATION_DEADLINE = "generation_deadline";
+    private static final String BATTLE_PREVIEW = "battle_preview";
+    private static final String EVENT_OPENED = "event_opened";
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private final EventSchedule eventSchedule = new EventSchedule(SystemClock::elapsedRealtime);
+    private final Runnable eventTick = this::runEventTick;
     private Runnable mDebugCountdownRunnable;
-    private Runnable mEventCountdownRunnable;
-    private long mNextGenerateTime;
+
+    private final androidx.activity.result.ActivityResultLauncher<String[]> locationPermissions =
+            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
+                if (mapActive && hasLocationPermission()) startLocation();
+            });
 
     private static final int REQ_NEUTRAL_EVENT = 1002;
 
@@ -85,6 +95,7 @@ public class MapFragment extends Fragment {
     private View mEventPopup;
     private View mDebugPopup;
     private View mBattleEventPopup;
+    private EncounterRequest pendingBattle;
     private TextView tvEventName, tvEventDesc, tvEventReward, tvEventRisk;
     private TextView btnClosePopup;
     private boolean isPopupShowing = false;
@@ -93,13 +104,7 @@ public class MapFragment extends Fragment {
     private ConstraintLayout mMapRoot;
     private SharedPreferences mPrefs;
 
-    private FrameLayout mIconOverlay;
-    private List<ImageView> mEventIcons = new ArrayList<>();
-
-    private FrameLayout mCountdownOverlay;
-    private TextView tvCountdown;
-    private TextView mCountdownNumber;
-    private LatLng mBattleTriggerPosition;
+    private MapEventOverlay eventOverlay;
     private boolean mIsProcessingNeutral;
     private TextView mEventCountdownText;
 
@@ -127,22 +132,32 @@ public class MapFragment extends Fragment {
         mPrefs = requireContext().getSharedPreferences("GameSettings", Context.MODE_PRIVATE);
 
         mEventManager = EventManager.getInstance(requireContext());
-        mEventManager.bindAMap(mAMap);
+        if (savedInstanceState != null) {
+            eventSchedule.restoreDeadline(savedInstanceState.getLong(GENERATION_DEADLINE, -1));
+            pendingBattle = EncounterNavigation.read(savedInstanceState.getParcelable(BATTLE_PREVIEW));
+            mWasInEvent = savedInstanceState.getBoolean(EVENT_OPENED);
+        }
+        applyRateSettings();
 
         initDebugButton();
 
         initIconOverlay();
         initCircleAnimOverlay();
-        initCountdownOverlay();
         initEventPopup(inflater);
         initDebugPopup();
         initMapClick();
+        if (pendingBattle != null) showBattleEventPopup(pendingBattle);
 
         initMapSetting();
-        requestLocationPermission();
-        initTimedTasks();
 
         return view;
+    }
+
+    @Override
+    public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
+        super.onViewCreated(view, savedInstanceState);
+        getParentFragmentManager().setFragmentResultListener(EVENT_RATE_CHANGED, getViewLifecycleOwner(),
+                (key, result) -> resetEventsAndTimers());
     }
 
     private void initDebugButton() {
@@ -195,11 +210,11 @@ public class MapFragment extends Fragment {
 
         addDebugSectionLabel(popupContent, "随机大类（3秒后生成）");
         String[] labels = {"战斗事件大类", "中性事件大类", "增益事件大类"};
-        String[] types = {"BATTLE", "NEUTRAL", "BENEFIT"};
+        EventType[] types = {EventType.BATTLE, EventType.NEUTRAL, EventType.BENEFIT};
         int[] colors = {0xFFE53935, 0xFFFF9800, 0xFF4CAF50};
 
         for (int i = 0; i < labels.length; i++) {
-            final String eventType = types[i];
+            EventType eventType = types[i];
             Button btn = makeDebugButton(labels[i], colors[i]);
             btn.setOnClickListener(b -> {
                 hideDebugPopup();
@@ -211,7 +226,7 @@ public class MapFragment extends Fragment {
         Button btnClear = makeDebugButton("清除自身位置事件", 0xFF607D8B);
         btnClear.setOnClickListener(b -> {
             hideDebugPopup();
-            LatLng pos = mEventManager.getCurrentLatLng();
+            GeoPoint pos = mEventManager.currentPosition();
             if (pos != null) {
                 int removed = mEventManager.removeEventsAtPosition(pos, 100);
                 refreshEventIcons();
@@ -250,7 +265,7 @@ public class MapFragment extends Fragment {
             String type = item.getType();
             EventConfig.EventSubItem[] subs = item.getSubEvents();
             if (subs == null || subs.length == 0) {
-                if ("UNKNOWN".equals(type)) {
+                if (item.category() == EventType.UNKNOWN) {
                     Button btn = makeDebugButton("未知事件", 0xFF757575);
                     btn.setOnClickListener(b -> {
                         hideDebugPopup();
@@ -269,16 +284,12 @@ public class MapFragment extends Fragment {
             }
             for (EventConfig.EventSubItem sub : subs) {
                 Button btn = makeDebugButton(type + "：" + sub.getName(), typeColor);
-                final String fType = type;
-                final EventConfig.EventSubItem fSub = sub;
                 btn.setOnClickListener(b -> {
                     hideDebugPopup();
-                    if ("BATTLE".equals(fType)) {
-                        openBattlePage();
-                    } else if ("BENEFIT".equals(fType)) {
-                        handleBenefitAction(fSub);
-                    } else if ("NEUTRAL".equals(fType)) {
-                        openNeutralEventPage(fSub);
+                    if (item.category() == EventType.BATTLE) {
+                        startActivity(new Intent(requireContext(), BattleActivity.class));
+                    } else {
+                        openNeutralEventPage(sub, 0);
                     }
                 });
                 popupContent.addView(btn);
@@ -388,7 +399,8 @@ public class MapFragment extends Fragment {
         }
     }
 
-    private void startDebugCountdown(String eventType) {
+    private void startDebugCountdown(EventType eventType) {
+        if (mDebugCountdownRunnable != null) mMainHandler.removeCallbacks(mDebugCountdownRunnable);
         mDebugCountdownRunnable = new Runnable() {
             int countdown = 3;
             @Override
@@ -399,88 +411,22 @@ public class MapFragment extends Fragment {
                     mMainHandler.postDelayed(this, 1000);
                 } else {
                     btnDebug.setText("调试功能");
-                    generateEventAtPosition(eventType);
+                    mDebugCountdownRunnable = null;
+                    EventConfig.EventItem definition = mEventManager.definitionFor(eventType);
+                    if (definition != null) generateSpecificEvent(definition, mEventManager.chooseAction(definition));
                 }
             }
         };
         mMainHandler.post(mDebugCountdownRunnable);
     }
 
-    private void generateEventAtPosition(String eventType) {
-        EventConfig.EventItem[] items = mEventManager.getEventItems();
-        EventConfig.EventItem target = null;
-        for (EventConfig.EventItem item : items) {
-            if (item.getType().equals(eventType)) {
-                target = item;
-                break;
-            }
-        }
-        if (target == null) return;
-
-        EventConfig.EventSubItem sub = mEventManager.pickRandomSubEvent(target);
-        if (sub == null) return;
-
-        Circle circle = mAMap.addCircle(new CircleOptions()
-                .center(mEventManager.getCurrentLatLng())
-                .radius(target.getRadius())
-                .strokeColor(target.getStrokeColorInt())
-                .strokeWidth(4)
-                .fillColor(target.getFillColorInt()));
-        if (circle == null) return;
-
-        EventManager.EventCircle ec = new EventManager.EventCircle(circle, mEventManager.getCurrentLatLng(), target);
-        ec.selectedSubEvent = sub;
-
-        if ("BATTLE".equals(target.getType())) {
-            ec.monster = MonsterManager.getInstance(getContext()).createRandomMonster();
-        }
-        if ("NEUTRAL".equals(target.getType()) && sub != null) {
-            String subKey = sub.getKey();
-            if ("monster_camp".equals(subKey) || "cursed_chest".equals(subKey)) {
-                ec.monster = MonsterManager.getInstance(getContext()).createRandomMonster();
-            }
-        }
-
-        mEventManager.addDebugEvent(ec);
-        refreshEventIcons();
-
-        showFloatMsg("已在当前位置生成：" + sub.getName());
-    }
-
-    private void generateSpecificEvent(EventConfig.EventItem target, EventConfig.EventSubItem sub) {
-        if (target == null) return;
-        LatLng pos = mEventManager.getCurrentLatLng();
-        if (pos == null) {
+    private void generateSpecificEvent(EventConfig.EventItem definition, EventConfig.EventSubItem action) {
+        if (mEventManager.spawnAtCurrentPosition(definition, action) == null) {
             showFloatMsg("当前无定位，无法生成");
             return;
         }
-
-        Circle circle = mAMap.addCircle(new CircleOptions()
-                .center(pos)
-                .radius(target.getRadius())
-                .strokeColor(target.getStrokeColorInt())
-                .strokeWidth(4)
-                .fillColor(target.getFillColorInt()));
-        if (circle == null) return;
-
-        EventManager.EventCircle ec = new EventManager.EventCircle(circle, pos, target);
-        ec.selectedSubEvent = sub;
-
-        if ("BATTLE".equals(target.getType())) {
-            ec.monster = MonsterManager.getInstance(getContext()).createRandomMonster();
-        }
-        if ("NEUTRAL".equals(target.getType()) && sub != null) {
-            String subKey = sub.getKey();
-            if ("monster_camp".equals(subKey) || "cursed_chest".equals(subKey)) {
-                ec.monster = MonsterManager.getInstance(getContext()).createRandomMonster();
-            }
-        }
-
-        mEventManager.addDebugEvent(ec);
         refreshEventIcons();
-
-        String name = sub != null ? sub.getName() : "未知事件";
-        showFloatMsg("已在当前位置生成：" + name);
+        showFloatMsg("已在当前位置生成：" + (action == null ? "未知事件" : action.getName()));
     }
 
     private void initMapSetting() {
@@ -497,74 +443,53 @@ public class MapFragment extends Fragment {
         mAMap.setOnCameraChangeListener(new AMap.OnCameraChangeListener() {
             @Override
             public void onCameraChange(CameraPosition position) {
-                refreshEventIcons();
+                if (mapActive) eventOverlay.updatePositions();
             }
 
             @Override
             public void onCameraChangeFinish(CameraPosition position) {
-                refreshEventIcons();
+                if (mapActive) eventOverlay.updatePositions();
             }
         });
     }
 
-    private void requestLocationPermission() {
-        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(getActivity(), new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, 1001);
-        } else {
-            startLocation();
-        }
+    private boolean hasLocationPermission() {
+        return ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void initTimedTasks() {
-        mGenerateEventRunnable = () -> {
-            if (isDetached()) return;
-            try {
-                applyRateSettings();
-                int count = mEventManager.generateRandomEvents();
-                if (count > 0) {
-                    boolean showToast = mPrefs.getBoolean("showEventToast", true);
-                    if (showToast) showFloatMsg("生成事件：" + count);
-                    refreshEventIcons();
-                }
-            } catch (Exception e) {
-                android.util.Log.e("MapFragment", "generateEvents error", e);
-            }
-            long interval = mEventManager.getEffectiveGenerateInterval();
-            mNextGenerateTime = System.currentTimeMillis() + interval;
-            mMainHandler.postDelayed(mGenerateEventRunnable, interval);
-        };
+    private void runEventTick() {
+        mMainHandler.removeCallbacks(eventTick);
+        if (!mapActive || mEventManager.currentPosition() == null) return;
 
-        mEventCountdownRunnable = () -> {
-            if (isDetached()) return;
-            boolean showToast = mPrefs.getBoolean("showEventToast", true);
-            if (showToast && mEventCountdownText != null) {
-                long remaining = mNextGenerateTime - System.currentTimeMillis();
-                if (remaining <= 0) {
-                    mEventCountdownText.setText("事件即将生成...");
-                } else {
-                    long mins = remaining / 60000;
-                    long secs = (remaining % 60000) / 1000;
-                    mEventCountdownText.setText("距离下次事件生成：" + mins + "分" + secs + "秒");
-                }
-                mEventCountdownText.setVisibility(mEventManager.isPaused() ? View.GONE : View.VISIBLE);
-            } else if (mEventCountdownText != null) {
-                mEventCountdownText.setVisibility(View.GONE);
+        int removed = mEventManager.removeExpiredEvents();
+        int generated = 0;
+        if (eventSchedule.takeDueBatch(mEventManager.generationInterval())) {
+            generated = mEventManager.generateRandomEvents();
+            if (generated > 0 && mPrefs.getBoolean("showEventToast", true)) {
+                showFloatMsg("生成事件：" + generated);
             }
-            mMainHandler.postDelayed(mEventCountdownRunnable, 1000);
-        };
+        }
+        // Changes from other screens are reconciled on resume.
+        if (removed > 0 || generated > 0) refreshEventIcons();
+        updateEventCountdown();
+        mMainHandler.postDelayed(eventTick, Math.max(1, Math.min(1000, eventSchedule.remainingMs())));
+    }
 
-        mCheckExpireRunnable = () -> {
-            if (isDetached()) return;
-            try {
-                int count = mEventManager.checkExpiredEvents();
-                if (count > 0) {
-                    refreshEventIcons();
-                }
-            } catch (Exception e) {
-                android.util.Log.e("MapFragment", "checkExpired error", e);
-            }
-            mMainHandler.postDelayed(mCheckExpireRunnable, 1000);
-        };
+    private void updateEventCountdown() {
+        boolean visible = mPrefs.getBoolean("showEventToast", true) && !mEventManager.isPaused();
+        mEventCountdownText.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (!visible) return;
+        long remaining = eventSchedule.remainingMs();
+        if (remaining <= 0) {
+            mEventCountdownText.setText("事件即将生成...");
+        } else {
+            long minutes = remaining / 60000;
+            long seconds = remaining % 60000 / 1000;
+            mEventCountdownText.setText("距离下次事件生成：" + minutes + "分" + seconds + "秒");
+        }
     }
 
     private void applyRateSettings() {
@@ -577,152 +502,96 @@ public class MapFragment extends Fragment {
         } else {
             genInterval = 10000; battleExp = 30000; benefitExp = 25000; neutralExp = 40000;
         }
-        mEventManager.setOverrideGenerateInterval(genInterval);
-        mEventManager.setExpireOverrides(battleExp, benefitExp, neutralExp);
+        mEventManager.setRate(genInterval, battleExp, benefitExp, neutralExp);
     }
 
-    private void startTimedTasks() {
-        mMainHandler.removeCallbacks(mGenerateEventRunnable);
-        mMainHandler.removeCallbacks(mCheckExpireRunnable);
-        mMainHandler.removeCallbacks(mEventCountdownRunnable);
-        mNextGenerateTime = System.currentTimeMillis() + mEventManager.getEffectiveGenerateInterval();
-        mMainHandler.postDelayed(mGenerateEventRunnable, 1000);
-        mMainHandler.post(mCheckExpireRunnable);
-        mMainHandler.post(mEventCountdownRunnable);
-    }
-
-    private void startBattleCountdown() {
-        mCountdownOverlay.setVisibility(View.VISIBLE);
-        mBattleCountdownRunnable = new Runnable() {
-            int countdown = 5;
-            @Override
-            public void run() {
-                if (countdown > 0) {
-                    mCountdownNumber.setText(String.valueOf(countdown));
-                    countdown--;
-                    mMainHandler.postDelayed(this, 1000);
-                } else {
-                    mCountdownOverlay.setVisibility(View.GONE);
-                    mBattleCountdownRunnable = null;
-                    mBattleTriggerPosition = null;
-                    openBattlePage();
-                }
-            }
-        };
-        mMainHandler.post(mBattleCountdownRunnable);
-    }
-
-    private void openBattlePage() {
-        startActivity(new android.content.Intent(getActivity(), com.example.treasure_and_battle.ui.BattleActivity.class));
-    }
-
-    private void handleBenefitAction(EventConfig.EventSubItem sub) {
-        openNeutralEventPage(sub);
-    }
-
-    private void openNeutralEventPage(EventConfig.EventSubItem sub) {
-        if (sub == null) return;
-        Intent intent = new Intent(getActivity(), NeutralEventActivity.class);
-        intent.putExtra("event_key", sub.getKey());
-        intent.putExtra("event_name", sub.getName());
-        intent.putExtra("event_desc", sub.getDesc());
-        intent.putExtra("event_reward", sub.getReward());
-        intent.putExtra("event_risk", sub.getRisk());
+    private void openNeutralEventPage(EventConfig.EventSubItem action, int guardTemplateId) {
+        if (action == null) return;
+        mIsProcessingNeutral = true;
+        Intent intent = new Intent(requireContext(), NeutralEventActivity.class);
+        intent.putExtra("event_key", action.getKey());
+        intent.putExtra("event_name", action.getName());
+        intent.putExtra("event_desc", action.getDesc());
+        intent.putExtra("event_reward", action.getReward());
+        intent.putExtra("event_risk", action.getRisk());
+        intent.putExtra(NeutralEventActivity.GUARD_TEMPLATE_ID, guardTemplateId);
         startActivityForResult(intent, REQ_NEUTRAL_EVENT);
     }
 
     private void startLocation() {
         try {
-            mLocationClient = new AMapLocationClient(getContext());
-            mLocationOption = new AMapLocationClientOption();
-            mLocationOption.setLocationMode(AMapLocationClientOption.AMapLocationMode.Hight_Accuracy);
-            mLocationOption.setOnceLocation(false);
-            mLocationOption.setInterval(500);
-            mLocationOption.setNeedAddress(true);
-            mLocationOption.setWifiScan(true);
-            mLocationOption.setLocationCacheEnable(false);
-            mLocationClient.setLocationOption(mLocationOption);
+            if (mLocationClient == null) {
+                mLocationClient = new AMapLocationClient(requireContext());
+                AMapLocationClientOption options = new AMapLocationClientOption();
+                options.setLocationMode(AMapLocationClientOption.AMapLocationMode.Hight_Accuracy);
+                options.setOnceLocation(false);
+                options.setInterval(500);
+                options.setNeedAddress(false);
+                options.setWifiScan(true);
+                options.setLocationCacheEnable(false);
+                mLocationClient.setLocationOption(options);
 
-            myLocationStyle = new MyLocationStyle();
-            myLocationStyle.myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER);
-            myLocationStyle.radiusFillColor(0x00000000);
-            myLocationStyle.strokeColor(0x00000000);
-            mAMap.setMyLocationStyle(myLocationStyle);
-
-            mAMap.setOnMyLocationChangeListener(location -> {
-                if (location == null) return;
-                LatLng latLng = new LatLng(location.getLatitude(), location.getLongitude());
-                mEventManager.updateCurrentLatLng(latLng);
-                drawPerceptionCircle(latLng);
-
-                if (mBattleCountdownRunnable != null && mBattleTriggerPosition != null) {
-                    mMainHandler.removeCallbacks(mBattleCountdownRunnable);
-                    mBattleCountdownRunnable = null;
-                    mBattleTriggerPosition = null;
-                    if (mCountdownOverlay != null) {
-                        mCountdownOverlay.setVisibility(View.GONE);
+                MyLocationStyle style = new MyLocationStyle();
+                style.myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER);
+                style.radiusFillColor(0x00000000);
+                style.strokeColor(0x00000000);
+                mAMap.setMyLocationStyle(style);
+                mAMap.setOnMyLocationChangeListener(location -> {
+                    if (mapActive && location != null) {
+                        onPositionChanged(new GeoPoint(location.getLatitude(), location.getLongitude()));
                     }
-                }
-
-                if (mBattleEventPopup == null && !isPopupShowing && !isDebugPopupShowing
-                        && mBattleCountdownRunnable == null && !mIsProcessingNeutral
-                        && !mIsPlayingCircleAnim) {
-                    for (EventManager.EventCircle ec : mEventManager.getEventCircleList()) {
-                        if (ec.isTriggered) continue;
-                        if (!"BATTLE".equals(ec.config.getType())) continue;
-                        double distToEvent = GeoUtils.calculateDistance(latLng, ec.position);
-                        if (distToEvent <= ec.config.getTriggerDistance()) {
-                            processClickedEvent(ec);
-                            break;
-                        }
-                    }
-                }
-
-                if (isFirstLocate) {
-                    mAMap.animateCamera(CameraUpdateFactory.newLatLngZoom(latLng, 18f));
-                    isFirstLocate = false;
-                    startTimedTasks();
-                }
-            });
-
+                });
+            }
             mAMap.setMyLocationEnabled(true);
             mLocationClient.startLocation();
+        } catch (Exception error) {
+            android.util.Log.e("MapFragment", "Location initialization failed", error);
+        }
+    }
 
-        } catch (Exception e) {
-            e.printStackTrace();
+    private void onPositionChanged(GeoPoint position) {
+        mEventManager.updateCurrentPosition(position);
+        LatLng latLng = MapEventOverlay.toLatLng(position);
+        drawPerceptionCircle(latLng);
+
+        if (isFirstLocate) {
+            isFirstLocate = false;
+            mAMap.animateCamera(CameraUpdateFactory.newLatLngZoom(latLng, 18f));
+            eventSchedule.startAfter(1000);
+            runEventTick();
+        }
+
+        if (mBattleEventPopup == null && !isPopupShowing && !isDebugPopupShowing
+                && !mIsProcessingNeutral && !mIsPlayingCircleAnim) {
+            MapEvent battle = mEventManager.firstBattleInRange();
+            if (battle != null) processClickedEvent(battle);
         }
     }
 
     private void drawPerceptionCircle(LatLng center) {
-        if (mPerceptionCircle != null) mPerceptionCircle.remove();
-        mPerceptionCircle = mAMap.addCircle(new CircleOptions()
-                .center(center)
-                .radius(PERCEPTION_RADIUS)
-                .strokeColor(0xFF90CAF9)
-                .strokeWidth(2)
-                .fillColor(0x3090CAF9));
+        if (mPerceptionCircle == null) {
+            mPerceptionCircle = mAMap.addCircle(new CircleOptions()
+                    .center(center)
+                    .radius(PERCEPTION_RADIUS)
+                    .strokeColor(0xFF90CAF9)
+                    .strokeWidth(2)
+                    .fillColor(0x3090CAF9));
+        } else {
+            mPerceptionCircle.setCenter(center);
+        }
     }
 
     private void initMapClick() {
         mAMap.setOnMapClickListener(latLng -> {
             hideEventPopup();
-
-            if (mBattleCountdownRunnable != null || mIsProcessingNeutral || mIsPlayingCircleAnim) return;
-
-            for (EventManager.EventCircle eventCircle : mEventManager.getEventCircleList()) {
-                double d = GeoUtils.calculateDistance(latLng, eventCircle.position);
-                if (d <= eventCircle.config.getRadius()) {
-                    LatLng currentPos = mEventManager.getCurrentLatLng();
-                    if (currentPos != null) {
-                        double distToPlayer = GeoUtils.calculateDistance(currentPos, eventCircle.position);
-                        if (distToPlayer <= eventCircle.config.getTriggerDistance()) {
-                            hideEventPopup();
-                            playCircleAnimation(eventCircle);
-                        } else {
-                            showEventPopup(eventCircle);
-                        }
+            if (!mapActive || mBattleEventPopup != null || mIsProcessingNeutral || mIsPlayingCircleAnim) return;
+            GeoPoint tapped = new GeoPoint(latLng.latitude, latLng.longitude);
+            for (MapEvent event : mEventManager.getEvents()) {
+                if (tapped.distanceTo(event.position()) <= event.definition().getRadius()) {
+                    if (mEventManager.inTriggerRange(event)) {
+                        playCircleAnimation(event);
                     } else {
-                        showEventPopup(eventCircle);
+                        showEventPopup(event);
                     }
                     break;
                 }
@@ -730,74 +599,41 @@ public class MapFragment extends Fragment {
         });
     }
 
-    private void processClickedEvent(EventManager.EventCircle ec) {
+    private void processClickedEvent(MapEvent event) {
+        EventManager.ResolvedEvent resolved = mEventManager.consume(event);
+        refreshEventIcons();
+        if (resolved == null) return;
+
         mWasInEvent = true;
-        String type = ec.config.getType();
-        EventConfig.EventSubItem sub = ec.selectedSubEvent;
-        MonsterManager mm = MonsterManager.getInstance(getContext());
-        int playerLevel = PlayerCharacterHolder.getOrCreate(requireContext()).getLevel();
-
-        if ("UNKNOWN".equals(type)) {
-            sub = mEventManager.resolveUnknownEvent();
-            if (sub != null) {
-                showFloatMsg("揭开神秘面纱！原来是：" + sub.getName());
-                type = determineSubEventCategory(sub);
-            }
+        if (event.type() == EventType.UNKNOWN && resolved.action != null) {
+            showFloatMsg("揭开神秘面纱！原来是：" + resolved.action.getName());
         }
-
-        if ("BATTLE".equals(type) || (sub != null && sub.getKey().startsWith("battle_"))) {
-            if (ec.previewTemplateIds == null) {
-                generateBattlePreview(ec);
+        if (resolved.type == EventType.BATTLE) {
+            List<Integer> ids = battlePreview(event);
+            int level = PlayerCharacterHolder.getOrCreate(requireContext()).getLevel();
+            if (!ids.isEmpty()) {
+                showBattleEventPopup(new EncounterRequest(ids, level, BattleContext.SurpriseDirection.NONE));
+            } else if (resolved.guardTemplateId > 0) {
+                showBattleEventPopup(EncounterRequest.single(resolved.guardTemplateId,
+                        BattleContext.SurpriseDirection.NONE));
             }
-            if (ec.previewTemplateIds != null && ec.previewTemplateIds.length > 0) {
-                List<Integer> ids = new ArrayList<>();
-                for (int tid : ec.previewTemplateIds) ids.add(tid);
-                List<Monster> batch = mm.createMonstersFromTemplateIds(ids, playerLevel);
-                if (!batch.isEmpty()) {
-                    mEventManager.setCurrentBattleMonsters(batch);
-                }
-            } else if (ec.monster != null) {
-                List<Monster> single = new ArrayList<>();
-                single.add(ec.monster);
-                mEventManager.setCurrentBattleMonsters(single);
-            } else {
-                Monster randomMonster = mm.createRandomMonster();
-                if (randomMonster != null) {
-                    List<Monster> single = new ArrayList<>();
-                    single.add(randomMonster);
-                    mEventManager.setCurrentBattleMonsters(single);
-                }
+        } else {
+            openNeutralEventPage(resolved.action, resolved.guardTemplateId);
+            if (resolved.type == EventType.BENEFIT) {
+                showFloatMsg("增益事件，你可以在此回复生命、增强力量或打开宝箱");
             }
-            mEventManager.removeEventCircle(ec);
-            refreshEventIcons();
-            showBattleEventPopup(ec);
-        } else if ("BENEFIT".equals(type)) {
-            handleBenefitAction(sub);
-            mEventManager.removeEventCircle(ec);
-            refreshEventIcons();
-            showFloatMsg("增益事件，你可以在此回复生命、增强力量或打开宝箱");
-        } else if ("NEUTRAL".equals(type)) {
-            mIsProcessingNeutral = true;
-            if (ec.monster != null && sub != null) {
-                String subKey = sub.getKey();
-                if ("monster_camp".equals(subKey) || "cursed_chest".equals(subKey)) {
-                    mEventManager.setCurrentBattleMonster(ec.monster);
-                }
-            }
-            mEventManager.removeEventCircle(ec);
-            refreshEventIcons();
-            openNeutralEventPage(sub);
         }
     }
 
     private void initIconOverlay() {
-        mIconOverlay = new FrameLayout(requireContext());
-        mIconOverlay.setLayoutParams(new FrameLayout.LayoutParams(
+        FrameLayout icons = new FrameLayout(requireContext());
+        icons.setLayoutParams(new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
-        mIconOverlay.setClickable(false);
-        mIconOverlay.setFocusable(false);
-        mMapView.addView(mIconOverlay);
+        icons.setClickable(false);
+        icons.setFocusable(false);
+        mMapView.addView(icons);
+        eventOverlay = new MapEventOverlay(mAMap, icons);
     }
 
     private void initCircleAnimOverlay() {
@@ -810,13 +646,13 @@ public class MapFragment extends Fragment {
         mMapView.addView(mCircleAnimOverlay);
     }
 
-    private void playCircleAnimation(EventManager.EventCircle ec) {
+    private void playCircleAnimation(MapEvent event) {
         mIsPlayingCircleAnim = true;
         mCircleAnimOverlay.removeAllViews();
 
-        android.graphics.Point point = mAMap.getProjection().toScreenLocation(ec.position);
+        android.graphics.Point point = mAMap.getProjection().toScreenLocation(MapEventOverlay.toLatLng(event.position()));
         int animSize = (int) (72 * getResources().getDisplayMetrics().density);
-        int color = getEventIconColor(ec.config.getType());
+        int color = MapEventOverlay.iconColor(event.type());
 
         int[] frameResIds = {
                 R.drawable.circle_1, R.drawable.circle_2, R.drawable.circle_3,
@@ -843,100 +679,15 @@ public class MapFragment extends Fragment {
                     mCircleAnimOverlay.removeAllViews();
                     mIsPlayingCircleAnim = false;
                     mCircleAnimRunnable = null;
-                    processClickedEvent(ec);
+                    processClickedEvent(event);
                 }
             }
         };
         mMainHandler.postDelayed(mCircleAnimRunnable, 60);
     }
 
-    private void initCountdownOverlay() {
-        mCountdownOverlay = new FrameLayout(requireContext());
-        mCountdownOverlay.setLayoutParams(new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT));
-        mCountdownOverlay.setBackgroundColor(0x80000000);
-        mCountdownOverlay.setClickable(true);
-        mCountdownOverlay.setFocusable(true);
-        mCountdownOverlay.setVisibility(View.GONE);
-
-        LinearLayout card = new LinearLayout(requireContext());
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER);
-        card.setBackgroundResource(R.drawable.bg_event_popup);
-        int pad = (int) (24 * getResources().getDisplayMetrics().density);
-        card.setPadding(pad, pad, pad, pad);
-
-        tvCountdown = new TextView(requireContext());
-        tvCountdown.setTextSize(18);
-        tvCountdown.setTextColor(0xFF333333);
-        tvCountdown.setGravity(Gravity.CENTER);
-        tvCountdown.setText("即将进入战斗");
-        card.addView(tvCountdown);
-
-        TextView tvCountdownNum = new TextView(requireContext());
-        tvCountdownNum.setId(View.generateViewId());
-        tvCountdownNum.setTextSize(72);
-        tvCountdownNum.setTextColor(0xFFE53935);
-        tvCountdownNum.setGravity(Gravity.CENTER);
-        tvCountdownNum.setText("5");
-        card.addView(tvCountdownNum);
-        mCountdownNumber = tvCountdownNum;
-
-        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT);
-        cardParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        cardParams.topMargin = (int) (120 * getResources().getDisplayMetrics().density);
-        mCountdownOverlay.addView(card, cardParams);
-        mMapView.addView(mCountdownOverlay);
-    }
-
     private void refreshEventIcons() {
-        mIconOverlay.removeAllViews();
-        mEventIcons.clear();
-
-        List<EventManager.EventCircle> circles = mEventManager.getEventCircleList();
-        if (circles.isEmpty()) return;
-
-        int iconSize = (int) (36 * getResources().getDisplayMetrics().density);
-
-        for (EventManager.EventCircle ec : circles) {
-            int resId = getEventIconRes(ec.config.getType());
-            if (resId == 0) continue;
-
-            ImageView iv = new ImageView(requireContext());
-            iv.setImageResource(resId);
-            iv.setColorFilter(getEventIconColor(ec.config.getType()), android.graphics.PorterDuff.Mode.SRC_IN);
-            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(iconSize, iconSize);
-
-            android.graphics.Point point = mAMap.getProjection().toScreenLocation(ec.position);
-            params.leftMargin = point.x - iconSize / 2;
-            params.topMargin = point.y - iconSize / 2;
-
-            mIconOverlay.addView(iv, params);
-            mEventIcons.add(iv);
-        }
-    }
-
-    private int getEventIconRes(String type) {
-        switch (type) {
-            case "BATTLE":   return R.drawable.ic_event_battle;
-            case "BENEFIT":  return R.drawable.ic_event_benefit;
-            case "NEUTRAL":  return R.drawable.ic_event_neutral;
-            case "UNKNOWN":  return R.drawable.ic_event_unknown;
-            default:         return 0;
-        }
-    }
-
-    private int getEventIconColor(String type) {
-        switch (type) {
-            case "BATTLE":   return 0xFFC62828;
-            case "BENEFIT":  return 0xFF2E7D32;
-            case "NEUTRAL":  return 0xFFF0C020;
-            case "UNKNOWN":  return 0xFF455A64;
-            default:         return 0xFF888888;
-        }
+        eventOverlay.sync(mEventManager.getEvents());
     }
 
     private void initEventPopup(LayoutInflater inflater) {
@@ -971,101 +722,60 @@ public class MapFragment extends Fragment {
         mMapView.addView(mEventPopup);
     }
 
-    private void showEventPopup(EventManager.EventCircle eventCircle) {
-        EventConfig.EventItem item = eventCircle.config;
-        EventConfig.EventSubItem sub = eventCircle.selectedSubEvent;
-
-        StringBuilder descBuilder = new StringBuilder();
-        StringBuilder extraBuilder = new StringBuilder();
-
-        if ("UNKNOWN".equals(item.getType())) {
+    private void showEventPopup(MapEvent event) {
+        EventConfig.EventSubItem action = event.action();
+        String risk;
+        if (event.type() == EventType.UNKNOWN) {
             tvEventName.setText("未知事件");
             tvEventDesc.setText("???");
             tvEventReward.setText("???");
-            tvEventRisk.setText("???");
-        } else if (sub != null) {
-            tvEventName.setText(sub.getName());
-            descBuilder.append(sub.getDesc());
-
-            boolean isBattle = "BATTLE".equals(item.getType())
-                    || (sub.getKey() != null && sub.getKey().startsWith("battle_"));
-
-            if (isBattle && eventCircle.previewTemplateIds == null) {
-                generateBattlePreview(eventCircle);
+            risk = "???";
+        } else if (action != null) {
+            tvEventName.setText(action.getName());
+            StringBuilder description = new StringBuilder();
+            if (action.getDesc() != null) description.append(action.getDesc());
+            if (event.type() == EventType.BATTLE) {
+                appendRoster(description, battlePreview(event));
+            } else if (event.guardTemplateId() > 0) {
+                description.append("\n【守卫】").append(monsterLabel(event.guardTemplateId()));
             }
-
-            if (eventCircle.previewMonsterNames != null && eventCircle.previewMonsterNames.length > 0) {
-                extraBuilder.append("\n\n【怪物阵容】共").append(eventCircle.previewMonsterNames.length)
-                        .append("只：");
-                for (int i = 0; i < eventCircle.previewMonsterNames.length; i++) {
-                    extraBuilder.append("\n  · ").append(eventCircle.previewMonsterNames[i])
-                            .append("（").append(eventCircle.previewMonsterRarities[i]).append("）");
-                }
-            } else if (eventCircle.monster != null && eventCircle.monster.getName() != null) {
-                extraBuilder.append("\n【守卫】").append(eventCircle.monster.getName())
-                        .append("（").append(eventCircle.monster.getRarity().getDisplayName()).append("）");
-            }
-
-            String desc = descBuilder.toString();
-            if (extraBuilder.length() > 0) desc += extraBuilder.toString();
-            tvEventDesc.setText(desc);
-            tvEventReward.setText(sub.getReward());
-            tvEventRisk.setText(sub.getRisk());
+            tvEventDesc.setText(description.toString());
+            tvEventReward.setText(action.getReward());
+            risk = action.getRisk();
         } else {
-            tvEventName.setText(item.getType());
+            tvEventName.setText(event.type().name());
             tvEventDesc.setText("暂无信息");
             tvEventReward.setText("暂无信息");
-            tvEventRisk.setText("暂无信息");
+            risk = "暂无";
         }
 
-        LatLng currentPos = mEventManager.getCurrentLatLng();
-        if (currentPos != null) {
-            double dist = com.example.treasure_and_battle.utils.GeoUtils.calculateDistance(currentPos, eventCircle.position);
-            tvEventRisk.setText(tvEventRisk.getText() + "  |  距离：" + Math.round(dist) + "m");
-        }
-
+        GeoPoint position = mEventManager.currentPosition();
+        if (position != null) risk += "  |  距离：" + Math.round(position.distanceTo(event.position())) + "m";
+        tvEventRisk.setText(risk);
         mEventPopup.setVisibility(View.VISIBLE);
         isPopupShowing = true;
     }
 
-    private void generateBattlePreview(EventManager.EventCircle ec) {
-        MonsterManager mm = MonsterManager.getInstance(getContext());
-        Random rng = new Random();
-        int playerLevel = PlayerCharacterHolder.getOrCreate(requireContext()).getLevel();
-        List<Integer> batch = mm.generateMonsterBatch(playerLevel, 5, rng, null);
-        if (batch.isEmpty()) return;
-
-        ec.previewTemplateIds = new int[batch.size()];
-        ec.previewMonsterNames = new String[batch.size()];
-        ec.previewMonsterRarities = new String[batch.size()];
-
-        for (int i = 0; i < batch.size(); i++) {
-            ec.previewTemplateIds[i] = batch.get(i);
-            MonsterTemplate t = mm.getTemplate(batch.get(i));
-            if (t != null) {
-                ec.previewMonsterNames[i] = t.getName();
-                Rarity r = Rarity.fromId(t.getRarityId());
-                ec.previewMonsterRarities[i] = r != null ? r.getDisplayName() : "未知";
-            } else {
-                ec.previewMonsterNames[i] = "???";
-                ec.previewMonsterRarities[i] = "???";
-            }
+    private List<Integer> battlePreview(MapEvent event) {
+        if (event.battlePreview().isEmpty()) {
+            MonsterManager monsters = MonsterManager.getInstance(requireContext());
+            int level = PlayerCharacterHolder.getOrCreate(requireContext()).getLevel();
+            event.setBattlePreview(monsters.generateMonsterBatch(level, 5, new Random(), null));
         }
+        return event.battlePreview();
     }
 
-    private String determineSubEventCategory(EventConfig.EventSubItem sub) {
-        if (sub == null) return "BATTLE";
-        String key = sub.getKey();
-        if (key.startsWith("battle_")) return "BATTLE";
-        if ("recovery".equals(key) || "training".equals(key) || "treasure".equals(key) || "benefit_hub".equals(key) || "rest".equals(key) || "chest".equals(key)) return "BENEFIT";
-        if ("traveler".equals(key)
-                || "scholar".equals(key) || "statue_blessing".equals(key)
-                || "monster_camp".equals(key) || "cave_treasure".equals(key)
-                || "equipment_reforge".equals(key) || "casino_wagon".equals(key)
-                || "divination_hut".equals(key) || "mystery_box".equals(key)
-                || "mysterious_altar".equals(key)
-                || "wishing_well".equals(key) || "cursed_chest".equals(key)) return "NEUTRAL";
-        return "BATTLE";
+    private void appendRoster(StringBuilder text, List<Integer> ids) {
+        if (ids.isEmpty()) return;
+        text.append("\n\n【怪物阵容】共").append(ids.size()).append("只：");
+        for (int id : ids) text.append("\n  · ").append(monsterLabel(id));
+    }
+
+    private String monsterLabel(int templateId) {
+        MonsterTemplate template = MonsterManager.getInstance(requireContext()).getTemplate(templateId);
+        if (template == null) return "???";
+        Rarity rarity = Rarity.fromId(template.getRarityId());
+        return template.getName() + "（" + (rarity == null ? "未知" : rarity.getDisplayName()) + "）";
     }
 
     private void hideEventPopup() {
@@ -1075,7 +785,8 @@ public class MapFragment extends Fragment {
         }
     }
 
-    private void showBattleEventPopup(EventManager.EventCircle ec) {
+    private void showBattleEventPopup(EncounterRequest request) {
+        pendingBattle = request;
         int screenW = getResources().getDisplayMetrics().widthPixels;
         float density = getResources().getDisplayMetrics().density;
         int dp12 = (int) (12 * density);
@@ -1124,19 +835,8 @@ public class MapFragment extends Fragment {
         panelParams.setMargins(dp8, (int) (48 * density), dp8, dp14);
 
         StringBuilder sb = new StringBuilder();
-        if (ec.previewMonsterNames != null && ec.previewMonsterNames.length > 0) {
-            sb.append("共").append(ec.previewMonsterNames.length).append("只怪物：\n");
-            for (int i = 0; i < ec.previewMonsterNames.length; i++) {
-                sb.append("\n  · ").append(ec.previewMonsterNames[i])
-                        .append("（").append(ec.previewMonsterRarities != null && i < ec.previewMonsterRarities.length
-                                ? ec.previewMonsterRarities[i] : "未知").append("）");
-            }
-        } else if (ec.monster != null) {
-            sb.append("1只怪物：\n\n  · ").append(ec.monster.getName())
-                    .append("（").append(ec.monster.getRarity().getDisplayName()).append("）");
-        } else {
-            sb.append("前方有怪物出没，准备战斗！");
-        }
+        sb.append("共").append(request.templateIds().size()).append("只怪物：");
+        for (int id : request.templateIds()) sb.append("\n  · ").append(monsterLabel(id));
 
         TextView tvInfo = new TextView(requireContext());
         tvInfo.setText(sb.toString());
@@ -1165,8 +865,10 @@ public class MapFragment extends Fragment {
         btnParams.setMargins(dp8, dp4, dp8, dp4);
         btnEnter.setLayoutParams(btnParams);
         btnEnter.setOnClickListener(v -> {
+            if (pendingBattle != request) return;
+            pendingBattle = null;
             hideBattleEventPopup();
-            openBattlePage();
+            startActivity(EncounterNavigation.battleIntent(requireContext(), request));
         });
 
         content.addView(tvTitle);
@@ -1211,120 +913,129 @@ public class MapFragment extends Fragment {
     @Override
     public void onResume() {
         super.onResume();
-        mMapView.onResume();
         mIsProcessingNeutral = false;
-        refreshEventIcons();
-        refreshDebugButton();
-        restartTimersIfNeeded();
+        setMapActive(!isHidden());
         if (mWasInEvent) {
             mWasInEvent = false;
             GameManager.getInstance(requireContext()).triggerAutoSave();
         }
     }
 
-    private void restartTimersIfNeeded() {
-        mMainHandler.removeCallbacks(mGenerateEventRunnable);
-        mMainHandler.removeCallbacks(mCheckExpireRunnable);
-        mMainHandler.removeCallbacks(mEventCountdownRunnable);
-
-        long now = System.currentTimeMillis();
-        long interval = mEventManager.getEffectiveGenerateInterval();
-        if (mNextGenerateTime == 0 || mNextGenerateTime <= now) {
-            mNextGenerateTime = now + interval;
-            mMainHandler.post(mGenerateEventRunnable);
-        } else {
-            long remaining = mNextGenerateTime - now;
-            mMainHandler.postDelayed(mGenerateEventRunnable, remaining);
+    private void setMapActive(boolean active) {
+        if (mMapView == null || mapActive == active) return;
+        mapActive = active;
+        eventSchedule.setVisible(active);
+        if (!active) {
+            stopMapCallbacks();
+            mAMap.setMyLocationEnabled(false);
+            if (mLocationClient != null) mLocationClient.stopLocation();
+            mMapView.onPause();
+            return;
         }
 
-        mMainHandler.post(mCheckExpireRunnable);
-        mMainHandler.post(mEventCountdownRunnable);
+        mMapView.onResume();
+        mEventManager.removeExpiredEvents();
+        refreshEventIcons();
+        refreshDebugButton();
+        if (hasLocationPermission()) {
+            startLocation();
+            if (mEventManager.currentPosition() != null) {
+                eventSchedule.startAfter(1000);
+                runEventTick();
+            }
+        } else if (!locationRequested) {
+            locationRequested = true;
+            locationPermissions.launch(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION});
+        }
     }
 
-    public void resetEventsAndTimers() {
+    private void resetEventsAndTimers() {
         applyRateSettings();
         mEventManager.clearAllEvents();
-        refreshEventIcons();
         int count = mEventManager.generateRandomEvents();
-        if (count > 0) {
-            refreshEventIcons();
-            showFloatMsg("速率已切换，生成事件：" + count);
-        }
-        mMainHandler.removeCallbacks(mGenerateEventRunnable);
-        mMainHandler.removeCallbacks(mEventCountdownRunnable);
-        mNextGenerateTime = System.currentTimeMillis() + mEventManager.getEffectiveGenerateInterval();
-        mMainHandler.post(mGenerateEventRunnable);
-        mMainHandler.post(mEventCountdownRunnable);
+        if (mapActive) refreshEventIcons();
+        if (count > 0) showFloatMsg("速率已切换，生成事件：" + count);
+        eventSchedule.resetAfter(mEventManager.generationInterval());
+        runEventTick();
     }
 
     @Override
     public void onHiddenChanged(boolean hidden) {
         super.onHiddenChanged(hidden);
-        if (!hidden) {
-            refreshDebugButton();
-        }
+        setMapActive(!hidden && isResumed());
     }
 
     private void refreshDebugButton() {
-        boolean debugMode = mPrefs.getBoolean("debugMode", false);
-        btnDebug.setVisibility(debugMode ? View.VISIBLE : View.GONE);
+        btnDebug.setVisibility(mPrefs.getBoolean("debugMode", false) ? View.VISIBLE : View.GONE);
+    }
+
+    private void stopMapCallbacks() {
+        mMainHandler.removeCallbacksAndMessages(null);
+        mDebugCountdownRunnable = null;
+        mCircleAnimRunnable = null;
+        mIsPlayingCircleAnim = false;
+        btnDebug.setText("调试功能");
+        mCircleAnimOverlay.removeAllViews();
+        hideEventPopup();
+        hideDebugPopup();
     }
 
     @Override
     public void onPause() {
+        setMapActive(false);
         super.onPause();
-        mMapView.onPause();
-        mMainHandler.removeCallbacks(mGenerateEventRunnable);
-        mMainHandler.removeCallbacks(mCheckExpireRunnable);
-        mMainHandler.removeCallbacks(mEventCountdownRunnable);
-        if (mBattleCountdownRunnable != null) {
-            mMainHandler.removeCallbacks(mBattleCountdownRunnable);
-            mBattleCountdownRunnable = null;
-            mBattleTriggerPosition = null;
-        }
-        if (mDebugCountdownRunnable != null) {
-            mMainHandler.removeCallbacks(mDebugCountdownRunnable);
-            mDebugCountdownRunnable = null;
-            btnDebug.setText("调试功能");
-        }
-        if (mCircleAnimRunnable != null) {
-            mMainHandler.removeCallbacks(mCircleAnimRunnable);
-            mCircleAnimRunnable = null;
-            mIsPlayingCircleAnim = false;
-        }
-        if (mCircleAnimOverlay != null) {
-            mCircleAnimOverlay.removeAllViews();
-        }
-        if (mCountdownOverlay != null) {
-            mCountdownOverlay.setVisibility(View.GONE);
-        }
-        hideEventPopup();
-        hideDebugPopup();
     }
 
     @Override
-    public void onDestroy() {
-        super.onDestroy();
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putLong(GENERATION_DEADLINE, eventSchedule.deadline());
+        outState.putBoolean(EVENT_OPENED, mWasInEvent);
+        if (pendingBattle != null) {
+            outState.putParcelable(BATTLE_PREVIEW, EncounterNavigation.write(new Intent(), pendingBattle));
+        }
+        if (mMapView != null) mMapView.onSaveInstanceState(outState);
+    }
+
+    @Override
+    public void onDestroyView() {
+        setMapActive(false);
+        stopMapCallbacks();
+        hideBattleEventPopup();
+        mAMap.setOnMyLocationChangeListener(null);
+        mAMap.setOnCameraChangeListener(null);
+        mAMap.setOnMapClickListener(null);
+        if (mLocationClient != null) {
+            mLocationClient.onDestroy();
+            mLocationClient = null;
+        }
+        if (mPerceptionCircle != null) {
+            mPerceptionCircle.remove();
+            mPerceptionCircle = null;
+        }
+        eventOverlay.clear();
+        eventOverlay = null;
         mMapView.onDestroy();
-        if (mLocationClient != null) mLocationClient.onDestroy();
-        if (mPerceptionCircle != null) mPerceptionCircle.remove();
-        mEventManager.clearAllEvents();
-        mIconOverlay.removeAllViews();
-        mEventIcons.clear();
-        if (mCircleAnimOverlay != null) {
-            mCircleAnimOverlay.removeAllViews();
+        mMapView = null;
+        mAMap = null;
+        mMapRoot = null;
+        mDebugPopup = null;
+        mEventPopup = null;
+        mCircleAnimOverlay = null;
+        mEventCountdownText = null;
+        btnDebug = null;
+        btnClosePopup = null;
+        tvEventName = null;
+        tvEventDesc = null;
+        tvEventReward = null;
+        tvEventRisk = null;
+        isFirstLocate = true;
+        if (requireActivity().isFinishing()) {
+            mEventManager.clearAllEvents();
+            mEventManager.updateCurrentPosition(null);
         }
-        mMainHandler.removeCallbacksAndMessages(null);
-        hideEventPopup();
-        hideDebugPopup();
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 1001 && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            new Handler(Looper.getMainLooper()).postDelayed(this::startLocation, 300);
-        }
+        super.onDestroyView();
     }
 
     @Override
@@ -1345,8 +1056,9 @@ public class MapFragment extends Fragment {
                         .hide(MapFragment.this)
                         .addToBackStack("trade")
                         .commit();
-            } else if (data.hasExtra("open_battle")) {
-                startActivity(new android.content.Intent(getActivity(), com.example.treasure_and_battle.ui.BattleActivity.class));
+            } else {
+                EncounterRequest request = EncounterNavigation.read(data);
+                if (request != null) startActivity(EncounterNavigation.battleIntent(requireContext(), request));
             }
         }
     }

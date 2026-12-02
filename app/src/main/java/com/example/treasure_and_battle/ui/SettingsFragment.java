@@ -187,13 +187,7 @@ public class SettingsFragment extends Fragment {
                     .setPositiveButton("确认", (d, which) -> {
                         savedRate = newRate;
                         sharedPrefs.edit().putInt("eventRate", savedRate).apply();
-                        FragmentManager fm = getParentFragmentManager();
-                        for (Fragment f : fm.getFragments()) {
-                            if (f instanceof MapFragment && f.isAdded()) {
-                                ((MapFragment) f).resetEventsAndTimers();
-                                break;
-                            }
-                        }
+                        getParentFragmentManager().setFragmentResult(MapFragment.EVENT_RATE_CHANGED, Bundle.EMPTY);
                     })
                     .setNegativeButton("取消", (d, which) -> selectRadioSilently(savedRate))
                     .setOnCancelListener(d -> selectRadioSilently(savedRate))

@@ -91,14 +91,23 @@ public class MonsterManager {
     }
 
     public Monster createRandomMonster() {
-        if (templateMap.isEmpty()) return null;
+        int templateId = pickRandomMonsterTemplateId(new Random());
+        return templateId == 0 ? null : createMonsterByTemplateId(templateId);
+    }
+
+    public int pickRandomMonsterTemplateId(Random random) {
+        if (templateMap.isEmpty()) return 0;
         List<Integer> ids = new ArrayList<>(templateMap.keySet());
-        int randomId = ids.get(new Random().nextInt(ids.size()));
-        return createMonsterByTemplateId(randomId);
+        return ids.get(random.nextInt(ids.size()));
     }
 
     public Monster createRandomMonsterWithConstraints(int[] allowedRarityIds, String[] excludedRaceIds) {
-        if (templateMap.isEmpty()) return null;
+        int templateId = pickRandomMonsterTemplateId(allowedRarityIds, excludedRaceIds, new Random());
+        return templateId == 0 ? null : createMonsterByTemplateId(templateId);
+    }
+
+    public int pickRandomMonsterTemplateId(int[] allowedRarityIds, String[] excludedRaceIds, Random random) {
+        if (templateMap.isEmpty()) return 0;
         List<Integer> candidateIds = new ArrayList<>();
         for (MonsterTemplate t : templateMap.values()) {
             boolean rarityOk = false;
@@ -118,9 +127,7 @@ public class MonsterManager {
             if (excluded) continue;
             candidateIds.add(t.getTemplateId());
         }
-        if (candidateIds.isEmpty()) return null;
-        int randomId = candidateIds.get(new Random().nextInt(candidateIds.size()));
-        return createMonsterByTemplateId(randomId);
+        return candidateIds.isEmpty() ? 0 : candidateIds.get(random.nextInt(candidateIds.size()));
     }
 
     // ====================== 种族与模板查询 ======================

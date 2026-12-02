@@ -2,6 +2,8 @@ package com.example.treasure_and_battle.event;
 
 import android.content.Context;
 
+import com.example.treasure_and_battle.battle.BattleContext;
+import com.example.treasure_and_battle.battle.EncounterRequest;
 import com.example.treasure_and_battle.character.Character;
 import com.example.treasure_and_battle.manager.event.EventManager;
 import com.example.treasure_and_battle.manager.battle.MonsterManager;
@@ -9,7 +11,6 @@ import com.example.treasure_and_battle.manager.item.EquipmentManager;
 import com.example.treasure_and_battle.manager.item.InventoryManager;
 import com.example.treasure_and_battle.manager.item.ItemManager;
 import com.example.treasure_and_battle.model.common.Rarity;
-import com.example.treasure_and_battle.model.entity.Monster;
 import com.example.treasure_and_battle.model.item.Item;
 import com.example.treasure_and_battle.model.item.ItemType;
 import com.example.treasure_and_battle.model.item.consumable.ConsumableItem;
@@ -62,7 +63,7 @@ public class NeutralEventResolver {
         public boolean itemAdded;
 
         // Step 3 specific
-        public boolean isBattle;
+        public EncounterRequest encounter;
         public boolean isTreasure;
         public int goldFound;
         public Item bonusItem;
@@ -262,17 +263,16 @@ public class NeutralEventResolver {
         } else {
             int roll = (int) (Math.random() * 2);
             if (roll == 0) {
-                result.isBattle = true;
-                MonsterManager mm = MonsterManager.getInstance(ctx);
-                Monster caveMonster = mm.createRandomMonsterWithConstraints(
+                MonsterManager monsters = MonsterManager.getInstance(ctx);
+                int templateId = monsters.pickRandomMonsterTemplateId(
                         new int[]{Rarity.RARE.getId(), Rarity.EPIC.getId()},
-                        new String[]{"BANDIT", "CULTIST"});
-                if (caveMonster != null) {
-                    List<Monster> batch = new java.util.ArrayList<>();
-                    batch.add(caveMonster);
-                    EventManager.getInstance(ctx.getApplicationContext()).setCurrentBattleMonsters(batch);
+                        new String[]{"BANDIT", "CULTIST"}, new Random());
+                if (templateId == 0) templateId = monsters.pickRandomMonsterTemplateId(new Random());
+                if (templateId > 0) {
+                    result.encounter = EncounterRequest.single(templateId, BattleContext.SurpriseDirection.NONE);
                 }
-            } else {
+            }
+            if (result.encounter == null) {
                 result.isTreasure = true;
                 result.goldFound = 500 + (int) (Math.random() * 1001);
                 ch.addGold(result.goldFound);

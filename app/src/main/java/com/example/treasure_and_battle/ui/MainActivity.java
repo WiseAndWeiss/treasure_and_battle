@@ -42,18 +42,29 @@ public class MainActivity extends AppCompatActivity {
 
         BottomNavigationView bottomNav = findViewById(R.id.bottom_nav);
 
-        mapFragment = new MapFragment();
-        bagFragment = new BagFragment();
-        skillFragment = new SkillFragment();
-        settingsFragment = new SettingsFragment();
-
         FragmentManager fm = getSupportFragmentManager();
-        fm.beginTransaction().add(R.id.fragment_container, settingsFragment, "4").hide(settingsFragment).commit();
-        fm.beginTransaction().add(R.id.fragment_container, skillFragment, "3").hide(skillFragment).commit();
-        fm.beginTransaction().add(R.id.fragment_container, bagFragment, "2").hide(bagFragment).commit();
-        fm.beginTransaction().add(R.id.fragment_container, mapFragment, "1").commit();
-
-        activeFragment = mapFragment;
+        if (savedInstanceState == null) {
+            mapFragment = new MapFragment();
+            bagFragment = new BagFragment();
+            skillFragment = new SkillFragment();
+            settingsFragment = new SettingsFragment();
+            fm.beginTransaction()
+                    .add(R.id.fragment_container, settingsFragment, "4").hide(settingsFragment)
+                    .add(R.id.fragment_container, skillFragment, "3").hide(skillFragment)
+                    .add(R.id.fragment_container, bagFragment, "2").hide(bagFragment)
+                    .add(R.id.fragment_container, mapFragment, "1")
+                    .commit();
+            activeFragment = mapFragment;
+        } else {
+            mapFragment = (MapFragment) fm.findFragmentByTag("1");
+            bagFragment = (BagFragment) fm.findFragmentByTag("2");
+            skillFragment = (SkillFragment) fm.findFragmentByTag("3");
+            settingsFragment = (SettingsFragment) fm.findFragmentByTag("4");
+            activeFragment = mapFragment;
+            if (!bagFragment.isHidden()) activeFragment = bagFragment;
+            if (!skillFragment.isHidden()) activeFragment = skillFragment;
+            if (!settingsFragment.isHidden()) activeFragment = settingsFragment;
+        }
 
         bottomNav.setOnItemSelectedListener(item -> {
             int itemId = item.getItemId();

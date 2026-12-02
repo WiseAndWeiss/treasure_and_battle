@@ -1,111 +1,159 @@
 package com.example.treasure_and_battle.manager.event;
 
 import android.content.Context;
+import android.os.SystemClock;
 import android.util.Log;
-import com.amap.api.maps.AMap;
-import com.amap.api.maps.model.Circle;
-import com.amap.api.maps.model.CircleOptions;
-import com.amap.api.maps.model.LatLng;
-import com.example.treasure_and_battle.battle.BattleContext;
+
+import com.example.treasure_and_battle.event.EventRules;
 import com.example.treasure_and_battle.manager.battle.MonsterManager;
-import com.example.treasure_and_battle.model.entity.Monster;
 import com.example.treasure_and_battle.model.event.EventConfig;
-import com.example.treasure_and_battle.utils.GeoUtils;
+import com.example.treasure_and_battle.model.event.EventType;
+import com.example.treasure_and_battle.model.event.GeoPoint;
 import com.google.gson.Gson;
-import java.io.BufferedReader;
-import java.io.InputStream;
+
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Iterator;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Random;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 
-public class EventManager {
+/** Holds the transient map world for the current game. Its event data has no map view or SDK handles. */
+public final class EventManager {
     private static final String TAG = "EventManager";
-    private static EventManager sInstance;
-    private Context mContext;
-    private AMap mAMap;
-    private EventConfig mEventConfig;
-    private List<EventCircle> mEventCircleList = new ArrayList<>();
-    private Random mRandom = new Random();
-    private LatLng mCurrentLatLng;
-    private Monster mCurrentBattleMonster;
-    private java.util.List<Monster> mCurrentBattleMonsters;
-    private BattleContext.SurpriseDirection mCurrentBattleSurprise = BattleContext.SurpriseDirection.NONE;
+    private static final String CONFIG_PATH = "configs/event_config.json";
+    private static final int PLACEMENT_ATTEMPTS = 50;
+    private static EventManager instance;
 
-    private long mOverrideGenerateInterval = -1;
-    private long mBattleExpireOverride = -1;
-    private long mBenefitExpireOverride = -1;
-    private long mNeutralExpireOverride = -1;
-    private boolean mPaused = false;
+    private final EventConfig config;
+    private final LongSupplier clock;
+    private final Random random;
+    private final IntSupplier monsterTemplate;
+    private final List<MapEvent> events = new ArrayList<>();
+    private final List<MapEvent> eventView = Collections.unmodifiableList(events);
+    private long nextEventId;
+    private GeoPoint currentPosition;
+    private long generationIntervalOverride;
+    private long battleExpiryOverride;
+    private long benefitExpiryOverride;
+    private long neutralExpiryOverride;
+    private boolean paused;
 
-    public static class EventCircle {
-        public Circle circle;
-        public LatLng position;
-        public long createTime;
-        public boolean isTriggered;
-        public EventConfig.EventItem config;
-        public EventConfig.EventSubItem selectedSubEvent;
-        public Monster monster;
-        public int[] previewTemplateIds;
-        public String[] previewMonsterNames;
-        public String[] previewMonsterRarities;
+    public static final class MapEvent {
+        private final long id;
+        private final GeoPoint position;
+        private EventConfig.EventItem definition;
+        private EventConfig.EventSubItem action;
+        private long createdAt;
+        private int guardTemplateId;
+        private List<Integer> battlePreview = Collections.emptyList();
 
-        public EventCircle(Circle circle, LatLng position, EventConfig.EventItem config) {
-            this.circle = circle;
+        private MapEvent(long id, GeoPoint position) {
+            this.id = id;
             this.position = position;
-            this.createTime = System.currentTimeMillis();
-            this.isTriggered = false;
-            this.config = config;
-            this.selectedSubEvent = null;
-            this.monster = null;
+        }
+
+        public long id() { return id; }
+        public GeoPoint position() { return position; }
+        public EventConfig.EventItem definition() { return definition; }
+        public EventConfig.EventSubItem action() { return action; }
+        public EventType type() { return definition.category(); }
+        public int guardTemplateId() { return guardTemplateId; }
+        public List<Integer> battlePreview() { return battlePreview; }
+
+        public void setBattlePreview(List<Integer> templateIds) {
+            battlePreview = Collections.unmodifiableList(new ArrayList<>(templateIds));
         }
     }
 
-    public static EventManager getInstance(Context context) {
-        if (sInstance == null) {
-            sInstance = new EventManager(context.getApplicationContext());
+    /** Category and action always come from the same configuration entry. */
+    public static final class ResolvedEvent {
+        public final EventType type;
+        public final EventConfig.EventSubItem action;
+        public final int guardTemplateId;
+
+        private ResolvedEvent(EventType type, EventConfig.EventSubItem action, int guardTemplateId) {
+            this.type = type;
+            this.action = action;
+            this.guardTemplateId = guardTemplateId;
         }
-        return sInstance;
     }
 
-    private EventManager(Context context) {
-        mContext = context;
-        loadEventConfigFromAssets();
+    public static synchronized EventManager getInstance(Context context) {
+        if (instance == null) {
+            Context application = context.getApplicationContext();
+            Random random = new Random();
+            instance = new EventManager(loadConfig(application), SystemClock::elapsedRealtime,
+                    random, () -> MonsterManager.getInstance(application).pickRandomMonsterTemplateId(random));
+        }
+        return instance;
     }
 
-    public void bindAMap(AMap aMap) {
-        mAMap = aMap;
+    EventManager(EventConfig config, LongSupplier clock, Random random, IntSupplier monsterTemplate) {
+        validate(config);
+        this.config = config;
+        this.clock = clock;
+        this.random = random;
+        this.monsterTemplate = monsterTemplate;
     }
 
-    public void updateCurrentLatLng(LatLng latLng) {
-        mCurrentLatLng = latLng;
-    }
-
-    private void loadEventConfigFromAssets() {
-        try {
-            InputStream is = mContext.getAssets().open("configs/event_config.json");
-            BufferedReader br = new BufferedReader(new InputStreamReader(is));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) {
-                sb.append(line);
+    private static EventConfig loadConfig(Context context) {
+        try (InputStreamReader reader = new InputStreamReader(context.getAssets().open(CONFIG_PATH),
+                StandardCharsets.UTF_8)) {
+            EventConfig loaded = new Gson().fromJson(reader, EventConfig.class);
+            validate(loaded);
+            for (EventConfig.EventItem event : loaded.getEvents()) {
+                event.getStrokeColorInt();
+                event.getFillColorInt();
             }
-            br.close();
-            is.close();
-
-            Gson gson = new Gson();
-            mEventConfig = gson.fromJson(sb.toString(), EventConfig.class);
-            Log.d(TAG, "✅ 事件配置加载成功");
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            initDefaultConfig();
+            return loaded;
+        } catch (Exception invalid) {
+            Log.e(TAG, "Invalid " + CONFIG_PATH + "; using fallback events", invalid);
+            return defaultConfig();
         }
     }
 
-    private void initDefaultConfig() {
-        mEventConfig = new EventConfig();
+    static void validate(EventConfig config) {
+        if (config == null || config.getGlobal() == null || config.getEvents() == null
+                || config.getEvents().length == 0) {
+            throw new IllegalArgumentException("Expected event definitions and generation settings");
+        }
+        EventConfig.GlobalConfig global = config.getGlobal();
+        if (global.getMaxCount() <= 0 || global.getMinDistance() < 0
+                || global.getMaxDistance() < global.getMinDistance() || global.getGenerateInterval() <= 0
+                || global.getGenerateMinNum() < 0 || global.getGenerateMaxNum() < global.getGenerateMinNum()
+                || global.getGenerateMaxNum() == Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Invalid event generation settings");
+        }
+        long totalWeight = 0;
+        EnumSet<EventType> seen = EnumSet.noneOf(EventType.class);
+        for (EventConfig.EventItem event : config.getEvents()) {
+            if (event == null || event.getType() == null || !seen.add(event.category())
+                    || event.getRadius() <= 0 || event.getTriggerDistance() <= 0
+                    || event.getExpireTime() <= 0) {
+                throw new IllegalArgumentException("Invalid or duplicate event definition");
+            }
+            totalWeight += Math.max(1, event.getWeight());
+            if (totalWeight > Integer.MAX_VALUE) throw new IllegalArgumentException("Event weight overflow");
+            EventConfig.EventSubItem[] actions = event.getSubEvents();
+            if (actions != null) {
+                for (EventConfig.EventSubItem action : actions) {
+                    if (action == null || action.getKey() == null || action.getKey().trim().isEmpty()) {
+                        throw new IllegalArgumentException("Missing action key for " + event.category());
+                    }
+                }
+            }
+        }
+        if (seen.contains(EventType.UNKNOWN) && seen.size() != EventType.values().length) {
+            throw new IllegalArgumentException("Unknown events require all reveal categories");
+        }
+    }
+
+    private static EventConfig defaultConfig() {
+        EventConfig fallback = new EventConfig();
         EventConfig.GlobalConfig global = new EventConfig.GlobalConfig();
         global.setMaxCount(12);
         global.setMinDistance(100);
@@ -113,490 +161,193 @@ public class EventManager {
         global.setGenerateInterval(10000);
         global.setGenerateMinNum(2);
         global.setGenerateMaxNum(4);
-        mEventConfig.setGlobal(global);
+        fallback.setGlobal(global);
 
-        EventConfig.EventItem defaultEvent = new EventConfig.EventItem();
-        defaultEvent.setType("BATTLE");
-        defaultEvent.setWeight(100);
-        defaultEvent.setRadius(30);
-        defaultEvent.setStrokeColor("#FFFF0000");
-        defaultEvent.setFillColor("#30FF0000");
-        defaultEvent.setExpireTime(30000);
-        defaultEvent.setTriggerDistance(70);
-        defaultEvent.setSubEvents(new EventConfig.EventSubItem[0]);
-        mEventConfig.setEvents(new EventConfig.EventItem[]{defaultEvent});
+        EventConfig.EventItem battle = new EventConfig.EventItem();
+        battle.setType(EventType.BATTLE.name());
+        battle.setWeight(100);
+        battle.setRadius(30);
+        battle.setStrokeColor("#FFFF0000");
+        battle.setFillColor("#30FF0000");
+        battle.setExpireTime(30000);
+        battle.setTriggerDistance(70);
+        fallback.setEvents(new EventConfig.EventItem[]{battle});
+        return fallback;
     }
 
-    // ==========================
-    //  clean version — 只实现规则 1 和 2
-    // ==========================
+    public void updateCurrentPosition(GeoPoint position) {
+        currentPosition = position;
+    }
+
+    public GeoPoint currentPosition() {
+        return currentPosition;
+    }
+
     public int generateRandomEvents() {
-        if (mCurrentLatLng == null || mAMap == null || mEventConfig == null) return 0;
-        if (mPaused) return 0;
+        if (currentPosition == null || paused) return 0;
+        removeExpiredEvents();
+        EventConfig.GlobalConfig global = config.getGlobal();
+        int count = EventRules.batchSize(global.getGenerateMinNum(), global.getGenerateMaxNum(),
+                global.getMaxCount() - events.size(), random);
+        int created = 0;
+        for (int i = 0; i < count; i++) {
+            EventConfig.EventItem definition = EventRules.selectWeighted(config.getEvents(),
+                    EventConfig.EventItem::getWeight, random);
+            GeoPoint position = findSpawnPosition(definition.category(), global);
+            if (position == null) continue;
+            spawn(position, definition, chooseAction(definition));
+            created++;
+        }
+        return created;
+    }
 
-        EventConfig.GlobalConfig global = mEventConfig.getGlobal();
-        int availableCount = global.getMaxCount() - mEventCircleList.size();
-        if (availableCount <= 0) return 0;
-
-        int generateCount = mRandom.nextInt(global.getGenerateMaxNum() - global.getGenerateMinNum() + 1)
-                + global.getGenerateMinNum();
-        generateCount = Math.min(generateCount, availableCount);
-
-        int createdCount = 0;
-        EventConfig.EventItem[] eventTypes = mEventConfig.getEvents();
-
-        for (int i = 0; i < generateCount; i++) {
-            EventConfig.EventItem eventType = pickEventByWeight(eventTypes);
-            LatLng finalPos = null;
-            boolean valid = false;
-
-            // 重试最多50次找合法位置
-            for (int retry = 0; retry < 50; retry++) {
-                // 规则1：所有事件 100-500米
-                double dist = 100 + mRandom.nextDouble() * 400;
-                double angle = mRandom.nextDouble() * Math.PI * 2;
-                LatLng p = calculateLatLng(mCurrentLatLng, dist, angle);
-
-                // 规则2：战斗事件之间至少间隔150米
-                boolean tooClose = false;
-                for (EventCircle ec : mEventCircleList) {
-                    double d = GeoUtils.calculateDistance(p, ec.position);
-
-                    if (eventType.getType().equals("BATTLE") && ec.config.getType().equals("BATTLE")) {
-                        if (d < 150) {
-                            tooClose = true;
-                            break;
-                        }
-                    }
-
-                    // 所有事件之间至少间隔 60 米，避免重叠
-                    if (d < 60) {
-                        tooClose = true;
-                        break;
-                    }
-                }
-
-                if (!tooClose) {
-                    finalPos = p;
-                    valid = true;
+    private GeoPoint findSpawnPosition(EventType type, EventConfig.GlobalConfig global) {
+        for (int i = 0; i < PLACEMENT_ATTEMPTS; i++) {
+            double distance = EventRules.spawnDistance(global.getMinDistance(), global.getMaxDistance(), random);
+            GeoPoint candidate = currentPosition.offset(distance, random.nextDouble() * 2 * Math.PI);
+            boolean valid = true;
+            for (MapEvent event : events) {
+                if (!EventRules.canPlace(type, event.type(), candidate.distanceTo(event.position))) {
+                    valid = false;
                     break;
                 }
             }
-
-            if (!valid || finalPos == null) continue;
-
-            Circle circle = mAMap.addCircle(new CircleOptions()
-                    .center(finalPos)
-                    .radius(eventType.getRadius())
-                    .strokeColor(eventType.getStrokeColorInt())
-                    .strokeWidth(4)
-                    .fillColor(eventType.getFillColorInt()));
-            if (circle == null) continue;
-
-            mEventCircleList.add(new EventCircle(circle, finalPos, eventType));
-            EventCircle ec = mEventCircleList.get(mEventCircleList.size() - 1);
-            ec.selectedSubEvent = pickRandomSubEvent(eventType);
-            if ("BATTLE".equals(eventType.getType())) {
-                ec.monster = MonsterManager.getInstance(mContext).createRandomMonster();
-            }
-            if ("NEUTRAL".equals(eventType.getType()) && ec.selectedSubEvent != null) {
-                String subKey = ec.selectedSubEvent.getKey();
-                if ("monster_camp".equals(subKey) || "cursed_chest".equals(subKey)) {
-                    ec.monster = MonsterManager.getInstance(mContext).createRandomMonster();
-                }
-            }
-            createdCount++;
-        }
-
-        return createdCount;
-    }
-
-    public int checkExpiredEvents() {
-        if (mEventCircleList.isEmpty()) return 0;
-        long now = System.currentTimeMillis();
-        Iterator<EventCircle> it = mEventCircleList.iterator();
-        int count = 0;
-
-        while (it.hasNext()) {
-            EventCircle e = it.next();
-            if (e.circle == null) {
-                it.remove();
-                count++;
-                continue;
-            }
-            long expire = getEffectiveExpire(e.config.getType(), e.config.getExpireTime());
-            if (!e.isTriggered && now - e.createTime >= expire) {
-                if (mAMap != null) e.circle.remove();
-                it.remove();
-                count++;
-            }
-        }
-        return count;
-    }
-
-    private long getEffectiveExpire(String type, long original) {
-        if ("BATTLE".equals(type) && mBattleExpireOverride > 0) return mBattleExpireOverride;
-        if ("BENEFIT".equals(type) && mBenefitExpireOverride > 0) return mBenefitExpireOverride;
-        if ("NEUTRAL".equals(type) && mNeutralExpireOverride > 0) return mNeutralExpireOverride;
-        if ("UNKNOWN".equals(type) && mNeutralExpireOverride > 0) return mNeutralExpireOverride;
-        return original;
-    }
-
-    public long getEffectiveGenerateInterval() {
-        return mOverrideGenerateInterval > 0 ? mOverrideGenerateInterval : mEventConfig.getGlobal().getGenerateInterval();
-    }
-
-    public boolean isPaused() { return mPaused; }
-    public void setPaused(boolean paused) { mPaused = paused; }
-
-    public void setOverrideGenerateInterval(long ms) {
-        mOverrideGenerateInterval = ms;
-    }
-
-    public void setExpireOverrides(long battleMs, long benefitMs, long neutralMs) {
-        mBattleExpireOverride = battleMs;
-        mBenefitExpireOverride = benefitMs;
-        mNeutralExpireOverride = neutralMs;
-    }
-
-    public boolean checkEventInTriggerRange() {
-        if (mCurrentLatLng == null) return false;
-        for (EventCircle e : mEventCircleList) {
-            if (e.isTriggered) continue;
-            double d = GeoUtils.calculateDistance(mCurrentLatLng, e.position);
-            if (d <= e.config.getTriggerDistance()) return true;
-        }
-        return false;
-    }
-
-    /**
-     * 获取当前触发范围内的第一个事件（用于判断事件类型）
-     */
-    public EventConfig.EventItem getTriggeredEvent() {
-        if (mCurrentLatLng == null) return null;
-        for (EventCircle e : mEventCircleList) {
-            if (e.isTriggered) continue;
-            double d = GeoUtils.calculateDistance(mCurrentLatLng, e.position);
-            if (d <= e.config.getTriggerDistance()) return e.config;
+            if (valid) return candidate;
         }
         return null;
     }
 
+    /** Forced spawns preserve the consumable/debug behavior of bypassing normal batch limits. */
+    public boolean forceSpawnEvent(EventType type) {
+        EventConfig.EventItem definition = definitionFor(type);
+        return currentPosition != null && definition != null
+                && spawnAtCurrentPosition(definition, chooseAction(definition)) != null;
+    }
+
+    public MapEvent spawnAtCurrentPosition(EventConfig.EventItem definition, EventConfig.EventSubItem action) {
+        if (currentPosition == null) return null;
+        return spawn(currentPosition, definition, action);
+    }
+
+    private MapEvent spawn(GeoPoint position, EventConfig.EventItem definition, EventConfig.EventSubItem action) {
+        MapEvent event = new MapEvent(++nextEventId, position);
+        updateEvent(event, definition, action);
+        events.add(event);
+        return event;
+    }
+
+    private void updateEvent(MapEvent event, EventConfig.EventItem definition, EventConfig.EventSubItem action) {
+        event.definition = definition;
+        event.action = action;
+        event.createdAt = clock.getAsLong();
+        event.battlePreview = Collections.emptyList();
+        event.guardTemplateId = guardFor(definition.category(), action);
+    }
+
+    private int guardFor(EventType type, EventConfig.EventSubItem action) {
+        boolean needsGuard = type == EventType.BATTLE || (type == EventType.NEUTRAL && action != null
+                && ("monster_camp".equals(action.getKey()) || "cursed_chest".equals(action.getKey())));
+        return needsGuard ? monsterTemplate.getAsInt() : 0;
+    }
+
+    public EventConfig.EventItem definitionFor(EventType type) {
+        for (EventConfig.EventItem definition : config.getEvents()) {
+            if (definition.category() == type) return definition;
+        }
+        return null;
+    }
+
+    public EventConfig.EventSubItem chooseAction(EventConfig.EventItem definition) {
+        EventConfig.EventSubItem[] actions = definition.getSubEvents();
+        return actions == null || actions.length == 0 ? null : actions[random.nextInt(actions.length)];
+    }
+
+    public int removeExpiredEvents() {
+        int previous = events.size();
+        long now = clock.getAsLong();
+        events.removeIf(event -> isExpired(event, now));
+        return previous - events.size();
+    }
+
+    private boolean isExpired(MapEvent event, long now) {
+        long override;
+        switch (event.type()) {
+            case BATTLE: override = battleExpiryOverride; break;
+            case BENEFIT: override = benefitExpiryOverride; break;
+            default: override = neutralExpiryOverride;
+        }
+        long lifetime = override > 0 ? override : event.definition.getExpireTime();
+        return EventRules.hasExpired(event.createdAt, lifetime, now);
+    }
+
+    public boolean inTriggerRange(MapEvent event) {
+        return currentPosition != null && EventRules.inRange(currentPosition.distanceTo(event.position),
+                event.definition.getTriggerDistance());
+    }
+
+    public MapEvent firstBattleInRange() {
+        long now = clock.getAsLong();
+        for (MapEvent event : events) {
+            if (event.type() == EventType.BATTLE && !isExpired(event, now) && inTriggerRange(event)) return event;
+        }
+        return null;
+    }
+
+    /** Commit at interaction completion, so an expired marker or repeated animation cannot grant an event. */
+    public ResolvedEvent consume(MapEvent event) {
+        if (!events.contains(event) || !inTriggerRange(event) || isExpired(event, clock.getAsLong())) return null;
+        events.remove(event);
+        if (event.type() != EventType.UNKNOWN) {
+            return new ResolvedEvent(event.type(), event.action, event.guardTemplateId);
+        }
+
+        EventConfig.EventItem definition = definitionFor(EventRules.revealCategory(random));
+        if (definition == null) return null;
+        EventConfig.EventSubItem action = chooseAction(definition);
+        return new ResolvedEvent(definition.category(), action, guardFor(definition.category(), action));
+    }
+
     public boolean hasUnknownEvents() {
-        for (EventCircle ec : mEventCircleList) {
-            if ("UNKNOWN".equals(ec.config.getType())) {
-                return true;
-            }
+        long now = clock.getAsLong();
+        for (MapEvent event : events) {
+            if (event.type() == EventType.UNKNOWN && !isExpired(event, now)) return true;
         }
         return false;
     }
 
     public String revealUnknownEvent() {
-        List<EventCircle> unknownCircles = new ArrayList<>();
-        for (EventCircle ec : mEventCircleList) {
-            if ("UNKNOWN".equals(ec.config.getType())) {
-                unknownCircles.add(ec);
-            }
+        removeExpiredEvents();
+        List<MapEvent> unknown = new ArrayList<>();
+        for (MapEvent event : events) {
+            if (event.type() == EventType.UNKNOWN) unknown.add(event);
         }
-        if (unknownCircles.isEmpty()) {
-            return "当前地图上没有未知事件可揭示。";
-        }
-
-        EventCircle target = unknownCircles.get(mRandom.nextInt(unknownCircles.size()));
-
-        EventConfig.EventItem eventTypes = findEventConfigByType(resolveUnknownType());
-        if (eventTypes == null) {
-            return "占卜出现误差，未能揭示事件。";
-        }
-
-        EventConfig.EventSubItem sub = pickRandomSubEvent(eventTypes);
-
-        target.config = eventTypes;
-        target.selectedSubEvent = sub;
-        target.isTriggered = false;
-        target.createTime = System.currentTimeMillis();
-        target.monster = null;
-
-        if (target.circle != null) {
-            target.circle.setRadius(eventTypes.getRadius());
-            target.circle.setStrokeColor(eventTypes.getStrokeColorInt());
-            target.circle.setStrokeWidth(4);
-            target.circle.setFillColor(eventTypes.getFillColorInt());
-        }
-
-        if ("BATTLE".equals(eventTypes.getType())) {
-            target.monster = MonsterManager.getInstance(mContext).createRandomMonster();
-        }
-        if ("NEUTRAL".equals(eventTypes.getType()) && sub != null) {
-            String subKey = sub.getKey();
-            if ("monster_camp".equals(subKey) || "cursed_chest".equals(subKey)) {
-                target.monster = MonsterManager.getInstance(mContext).createRandomMonster();
-            }
-        }
-
-        return "占卜成功！一个未知事件被揭示为：" + (sub != null ? sub.getName() : eventTypes.getType());
+        if (unknown.isEmpty()) return "当前地图上没有未知事件可揭示。";
+        MapEvent target = unknown.get(random.nextInt(unknown.size()));
+        EventConfig.EventItem definition = definitionFor(EventRules.revealCategory(random));
+        if (definition == null) return "占卜出现误差，未能揭示事件。";
+        EventConfig.EventSubItem action = chooseAction(definition);
+        updateEvent(target, definition, action);
+        return "占卜成功！一个未知事件被揭示为：" + (action == null ? target.type() : action.getName());
     }
 
-    private EventConfig.EventItem findEventConfigByType(String type) {
-        for (EventConfig.EventItem item : mEventConfig.getEvents()) {
-            if (item.getType().equals(type)) return item;
-        }
-        return null;
+    public int removeEventsAtPosition(GeoPoint position, double radiusMeters) {
+        int previous = events.size();
+        events.removeIf(event -> EventRules.inRange(position.distanceTo(event.position), radiusMeters));
+        return previous - events.size();
     }
 
-    private String resolveUnknownType() {
-        int roll = mRandom.nextInt(100);
-        if (roll < 70) return "BATTLE";
-        if (roll < 85) return "NEUTRAL";
-        return "BENEFIT";
+    public void clearAllEvents() { events.clear(); }
+    public long generationInterval() {
+        return generationIntervalOverride > 0 ? generationIntervalOverride : config.getGlobal().getGenerateInterval();
     }
-
-    /**
-     * 获取触发事件的按钮文本
-     */
-    public String getTriggeredEventActionLabel() {
-        if (mCurrentLatLng == null) return "进入";
-        for (EventCircle e : mEventCircleList) {
-            if (e.isTriggered) continue;
-            double d = GeoUtils.calculateDistance(mCurrentLatLng, e.position);
-            if (d <= e.config.getTriggerDistance()) {
-                if (e.selectedSubEvent != null) return e.selectedSubEvent.getLabel();
-                return "探索";
-            }
-        }
-        return "进入";
+    public void setRate(long generationMs, long battleMs, long benefitMs, long neutralMs) {
+        generationIntervalOverride = generationMs;
+        battleExpiryOverride = battleMs;
+        benefitExpiryOverride = benefitMs;
+        neutralExpiryOverride = neutralMs;
     }
-
-    /**
-     * 获取触发事件的按钮 key
-     */
-    public String getTriggeredEventActionKey() {
-        if (mCurrentLatLng == null) return "";
-        for (EventCircle e : mEventCircleList) {
-            if (e.isTriggered) continue;
-            double d = GeoUtils.calculateDistance(mCurrentLatLng, e.position);
-            if (d <= e.config.getTriggerDistance()) {
-                if (e.selectedSubEvent != null) return e.selectedSubEvent.getKey();
-                return "";
-            }
-        }
-        return "";
-    }
-
-    /**
-     * 获取触发事件选中的 action 对象
-     */
-    public EventConfig.EventSubItem getTriggeredSubEvent() {
-        if (mCurrentLatLng == null) return null;
-        for (EventCircle e : mEventCircleList) {
-            if (e.isTriggered) continue;
-            double d = GeoUtils.calculateDistance(mCurrentLatLng, e.position);
-            if (d <= e.config.getTriggerDistance()) return e.selectedSubEvent;
-        }
-        return null;
-    }
-
-    /**
-     * 从事件配置的 actions 中随机选一个
-     */
-    public EventConfig.EventSubItem pickRandomSubEvent(EventConfig.EventItem eventType) {
-        EventConfig.EventSubItem[] subs = eventType.getSubEvents();
-        if (subs == null || subs.length == 0) return null;
-        return subs[mRandom.nextInt(subs.length)];
-    }
-
-    public int removeTriggeredEvents() {
-        if (mCurrentLatLng == null) return 0;
-        Iterator<EventCircle> it = mEventCircleList.iterator();
-        int count = 0;
-
-        while (it.hasNext()) {
-            EventCircle e = it.next();
-            double d = GeoUtils.calculateDistance(mCurrentLatLng, e.position);
-            if (d <= e.config.getTriggerDistance()) {
-                if (e.circle != null) {
-                    e.circle.remove();
-                }
-                e.isTriggered = true;
-                it.remove();
-                count++;
-                break;
-            }
-        }
-        return count;
-    }
-
-    public EventCircle getTriggeredEventCircle() {
-        if (mCurrentLatLng == null) return null;
-        for (EventCircle e : mEventCircleList) {
-            if (e.isTriggered) continue;
-            double d = GeoUtils.calculateDistance(mCurrentLatLng, e.position);
-            if (d <= e.config.getTriggerDistance()) return e;
-        }
-        return null;
-    }
-
-    public void removeEventCircle(EventCircle ec) {
-        if (ec != null && ec.circle != null && mEventCircleList.remove(ec)) {
-            ec.circle.remove();
-        }
-    }
-
-    public void clearAllEvents() {
-        for (EventCircle e : mEventCircleList) {
-            if (e.circle != null) {
-                e.circle.remove();
-            }
-        }
-        mEventCircleList.clear();
-    }
-
-    public LatLng getCurrentLatLng() {
-        return mCurrentLatLng;
-    }
-
-    public void addDebugEvent(EventCircle ec) {
-        mEventCircleList.add(ec);
-    }
-
-    public int removeEventsAtPosition(LatLng pos, double radiusMeters) {
-        if (pos == null || mEventCircleList.isEmpty()) return 0;
-        Iterator<EventCircle> it = mEventCircleList.iterator();
-        int count = 0;
-        while (it.hasNext()) {
-            EventCircle e = it.next();
-            if (GeoUtils.calculateDistance(pos, e.position) <= radiusMeters) {
-                if (e.circle != null) {
-                    e.circle.remove();
-                }
-                it.remove();
-                count++;
-            }
-        }
-        return count;
-    }
-
-    public void setCurrentBattleMonster(Monster monster) {
-        mCurrentBattleMonster = monster;
-    }
-
-    public Monster getCurrentBattleMonster() {
-        return mCurrentBattleMonster;
-    }
-
-    public void setCurrentBattleMonsters(java.util.List<Monster> monsters) {
-        mCurrentBattleMonsters = monsters;
-    }
-
-    public java.util.List<Monster> getCurrentBattleMonsters() {
-        return mCurrentBattleMonsters;
-    }
-
-    public void setCurrentBattleSurprise(BattleContext.SurpriseDirection surprise) {
-        mCurrentBattleSurprise = surprise;
-    }
-
-    public BattleContext.SurpriseDirection getCurrentBattleSurprise() {
-        return mCurrentBattleSurprise;
-    }
-
-    public List<EventCircle> getEventCircleList() {
-        return mEventCircleList;
-    }
-
-    public EventConfig.GlobalConfig getGlobalConfig() {
-        return mEventConfig.getGlobal();
-    }
-
-    public EventConfig.EventItem[] getEventItems() {
-        return mEventConfig != null ? mEventConfig.getEvents() : new EventConfig.EventItem[0];
-    }
-
-    /**
-     * 加权随机选择一个事件类型
-     */
-    private EventConfig.EventItem pickEventByWeight(EventConfig.EventItem[] eventTypes) {
-        int totalWeight = 0;
-        for (EventConfig.EventItem item : eventTypes) {
-            totalWeight += Math.max(1, item.getWeight());
-        }
-        int roll = mRandom.nextInt(totalWeight);
-        int cumulative = 0;
-        for (EventConfig.EventItem item : eventTypes) {
-            cumulative += Math.max(1, item.getWeight());
-            if (roll < cumulative) {
-                return item;
-            }
-        }
-        return eventTypes[eventTypes.length - 1]; // fallback
-    }
-
-    /**
-     * 解析未知事件：交互时按 70%/15%/15% 概率返回真实事件类型的小事件
-     * @return 随机选中的 EventSubItem，如果对应类型无 subEvent 则返回 null
-     */
-    public EventConfig.EventSubItem resolveUnknownEvent() {
-        EventConfig.EventItem[] eventTypes = mEventConfig.getEvents();
-        int roll = mRandom.nextInt(100);
-
-        String targetType;
-        if (roll < 70) {
-            targetType = "BATTLE";
-        } else if (roll < 85) {
-            targetType = "NEUTRAL";
-        } else {
-            targetType = "BENEFIT";
-        }
-
-        for (EventConfig.EventItem item : eventTypes) {
-            if (item.getType().equals(targetType)) {
-                return pickRandomSubEvent(item);
-            }
-        }
-        return null;
-    }
-
-    /**
-     * 在玩家当前位置强制生成一个指定类型的事件（不检查间隔/总上限/暂停等）
-     * @param type 事件类型："BATTLE" / "BENEFIT" / "NEUTRAL"
-     * @return 是否成功
-     */
-    public boolean forceSpawnEvent(String type) {
-        if (mCurrentLatLng == null || mAMap == null || mEventConfig == null) return false;
-
-        EventConfig.EventItem target = findEventConfigByType(type);
-        if (target == null) return false;
-
-        EventConfig.EventSubItem sub = pickRandomSubEvent(target);
-
-        Circle circle = mAMap.addCircle(new CircleOptions()
-                .center(mCurrentLatLng)
-                .radius(target.getRadius())
-                .strokeColor(target.getStrokeColorInt())
-                .strokeWidth(4)
-                .fillColor(target.getFillColorInt()));
-        if (circle == null) return false;
-
-        EventCircle ec = new EventCircle(circle, mCurrentLatLng, target);
-        ec.selectedSubEvent = sub;
-
-        if ("BATTLE".equals(type)) {
-            ec.monster = MonsterManager.getInstance(mContext).createRandomMonster();
-        }
-        if ("NEUTRAL".equals(type) && sub != null) {
-            String subKey = sub.getKey();
-            if ("monster_camp".equals(subKey) || "cursed_chest".equals(subKey)) {
-                ec.monster = MonsterManager.getInstance(mContext).createRandomMonster();
-            }
-        }
-
-        mEventCircleList.add(ec);
-        return true;
-    }
-
-    private LatLng calculateLatLng(LatLng center, double dist, double angle) {
-        double lon = center.longitude + dist * Math.sin(angle) / 111319.9;
-        double lat = center.latitude + dist * Math.cos(angle) / 110942.9;
-        return new LatLng(lat, lon);
-    }
+    public boolean isPaused() { return paused; }
+    public void setPaused(boolean paused) { this.paused = paused; }
+    public List<MapEvent> getEvents() { return eventView; }
+    public EventConfig.EventItem[] getEventItems() { return config.getEvents().clone(); }
 }
