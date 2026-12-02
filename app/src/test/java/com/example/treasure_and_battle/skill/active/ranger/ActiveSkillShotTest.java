@@ -4,6 +4,7 @@ import com.example.treasure_and_battle.battle.log.LogType;
 import com.example.treasure_and_battle.skill.active.ActiveSkill;
 import com.example.treasure_and_battle.skill.active.ActiveSkillTestBase;
 
+import org.junit.Before;
 import org.junit.Test;
 
 import static org.junit.Assert.*;
@@ -14,9 +15,15 @@ import static org.junit.Assert.*;
  */
 public class ActiveSkillShotTest extends ActiveSkillTestBase {
 
+    @Before
+    public void disableUncontrolledCrits() {
+        testPlayer.getBaseAttributes().physicalCritRate = 0f;
+        testPlayer.markAttributeCacheDirty();
+    }
+
     /**
-     * 测试等级1：100%物理伤害，0%额外暴击概率
-     * 预期：造成 (50 * 100% - 20防御) = 30点物理伤害，只有基础暴击判定
+     * 测试等级1：110%物理伤害，0%额外暴击概率
+     * 预期：50点物攻的110%减去20点物防，造成35点伤害。
      */
     @Test
     public void testShotLevel1() {
@@ -28,10 +35,7 @@ public class ActiveSkillShotTest extends ActiveSkillTestBase {
         int damage = executeSkillAndDamage(shot, testPlayer, testMonster);
 
         // Then
-        // 预期伤害：50 * 100% - 20 = 30（可能暴击x1.5）
-        int expectedDamage = 30;
-        assertTrue("等级1点射应该造成约 " + expectedDamage + " 点伤害，实际造成 " + damage,
-            damage >= expectedDamage); // 可能暴击，所以只验证下限
+        assertEquals("等级1伤害：55点基础伤害减去20点物防", 35, damage);
 
         // 验证HP正确扣除
         assertEquals("怪物HP应该正确扣除", monsterHpBefore - damage, testMonster.getCurrentHp());
@@ -43,8 +47,8 @@ public class ActiveSkillShotTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级3：110%物理伤害，10%额外暴击概率
-     * 预期：造成约35点物理伤害，有10%概率触发额外暴击判定
+     * 测试等级3：130%物理伤害，10%额外暴击概率
+     * 预期：造成45点非暴击伤害。
      */
     @Test
     public void testShotLevel3() {
@@ -56,10 +60,7 @@ public class ActiveSkillShotTest extends ActiveSkillTestBase {
         int damage = executeSkillAndDamage(shot, testPlayer, testMonster);
 
         // Then
-        // 基础伤害：50 * 110% - 20 = 35
-        int expectedBaseDamage = 35;
-        assertTrue("等级3点射应该造成至少 " + expectedBaseDamage + " 点伤害，实际造成 " + damage,
-            damage >= expectedBaseDamage - 2);
+        assertEquals("等级3伤害：65点基础伤害减去20点物防", 45, damage);
 
         // 验证HP正确扣除
         assertEquals("怪物HP应该正确扣除", monsterHpBefore - damage, testMonster.getCurrentHp());
@@ -70,8 +71,8 @@ public class ActiveSkillShotTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级5：120%物理伤害，20%额外暴击概率
-     * 预期：造成约40点物理伤害，有20%概率触发额外暴击判定
+     * 测试等级5：150%物理伤害，20%额外暴击概率
+     * 预期：造成55点非暴击伤害。
      */
     @Test
     public void testShotLevel5() {
@@ -83,10 +84,7 @@ public class ActiveSkillShotTest extends ActiveSkillTestBase {
         int damage = executeSkillAndDamage(shot, testPlayer, testMonster);
 
         // Then
-        // 基础伤害：50 * 120% - 20 = 40
-        int expectedBaseDamage = 40;
-        assertTrue("等级5点射应该造成至少 " + expectedBaseDamage + " 点伤害，实际造成 " + damage,
-            damage >= expectedBaseDamage - 2);
+        assertEquals("等级5伤害：75点基础伤害减去20点物防", 55, damage);
 
         // 验证HP正确扣除
         assertEquals("怪物HP应该正确扣除", monsterHpBefore - damage, testMonster.getCurrentHp());
@@ -150,10 +148,7 @@ public class ActiveSkillShotTest extends ActiveSkillTestBase {
         int damage = executeSkillAndDamage(shot, testPlayer, testMonster);
 
         // Then
-        // 无防御时：50 * 100% = 50点伤害（可能暴击）
-        int expectedDamage = 50;
-        assertTrue("对0防御目标应该造成至少 " + expectedDamage + " 点伤害，实际造成 " + damage,
-            damage >= expectedDamage - 2);
+        assertEquals("0物防时承受50点物攻的110%伤害", 55, damage);
         printBattleLogs();
     }
 
@@ -184,23 +179,21 @@ public class ActiveSkillShotTest extends ActiveSkillTestBase {
      */
     @Test
     public void testShotWithDifferentCritRates() {
-        // 测试低暴击率
-        testPlayer.getBaseAttributes().physicalCritRate = 0.0f; // 0%暴击
-        testPlayer.getBaseAttributes().physicalCritDmg = 2.0f;
+        testPlayer.getBaseAttributes().physicalCritRate = 0f;
+        testPlayer.getBaseAttributes().physicalCritDmg = 2f;
         testPlayer.markAttributeCacheDirty();
-
         testMonster.getBaseAttributes().physicalDef = 0;
         testMonster.markAttributeCacheDirty();
-        testMonster.setCurrentHp(testMonster.getBaseAttributes().maxHp);
 
         ActiveSkill shot = createSkill("shot", 1);
-        int damageNoCrit = executeSkillAndDamage(shot, testPlayer, testMonster);
+        assertEquals("0%暴击率时造成50点物攻的110%伤害", 55,
+                executeSkillAndDamage(shot, testPlayer, testMonster));
 
-        // 验证无暴击时伤害正确
-        int expectedNoCrit = 50; // 50 * 100% = 50
-        assertEquals("无暴击时应该造成 " + expectedNoCrit + " 点伤害", expectedNoCrit, damageNoCrit);
-
-        printBattleLogs();
+        testPlayer.getBaseAttributes().physicalCritRate = 1f;
+        testPlayer.markAttributeCacheDirty();
+        testMonster.setCurrentHp(testMonster.getBaseAttributes().maxHp);
+        assertEquals("100%暴击率时伤害翻倍", 110,
+                executeSkillAndDamage(shot, testPlayer, testMonster));
     }
 
     /**

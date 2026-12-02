@@ -4,10 +4,10 @@ import com.example.treasure_and_battle.battle.log.LogType;
 import com.example.treasure_and_battle.buff.BaseBuff;
 import com.example.treasure_and_battle.buff.impl.control.SlowDebuff;
 import com.example.treasure_and_battle.manager.skill.SkillManager;
-import com.example.treasure_and_battle.model.attribute.AttributeSet;
 import com.example.treasure_and_battle.skill.active.ActiveSkill;
 import com.example.treasure_and_battle.skill.active.ActiveSkillTestBase;
 
+import org.junit.Before;
 import org.junit.Test;
 
 import java.util.List;
@@ -20,25 +20,29 @@ import static org.junit.Assert.*;
  */
 public class ActiveSkillSpellTest extends ActiveSkillTestBase {
 
+    @Before
+    public void useDeterministicDamage() {
+        testPlayer.getBaseAttributes().magicalCritRate = 0f;
+        testPlayer.markAttributeCacheDirty();
+        testMonster.getBaseAttributes().debuffResist = 0f;
+        testMonster.markAttributeCacheDirty();
+    }
+
     /**
-     * 测试等级1：95%法术伤害，0%减速
-     * 预期：造成 (50 * 95% - 20法术防御) = 27.5 ≈ 27或28点法术伤害，不施加减速
+     * 测试等级1：110%法术伤害，0%减速
+     * 预期：50 点魔攻的 110% 减去 20 点魔防，造成 35 点伤害，无减速。
      */
     @Test
     public void testSpellLevel1() {
         // Given
         ActiveSkill spell = createSkill("spell", 1);
-        int monsterHpBefore = testMonster.getCurrentHp();
         int mpBefore = testPlayer.getCurrentMp();
 
         // When
         int damage = executeSkillAndDamage(spell, testPlayer, testMonster);
 
         // Then
-        // 预期伤害：50 * 95% - 20 = 27.5
-        int expectedDamage = (int) (50 * 95 / 100.0f) - 20;
-        assertTrue("等级1咏唱应该造成约 " + expectedDamage + " 点伤害，实际造成 " + damage,
-            Math.abs(damage - expectedDamage) <= 2);
+        assertEquals("等级1伤害：55点基础伤害减去20点魔防", 35, damage);
 
         // 验证MP消耗（等级1消耗10MP）
         assertEquals("应该消耗10MP", mpBefore - 10, testPlayer.getCurrentMp());
@@ -56,24 +60,19 @@ public class ActiveSkillSpellTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级3：105%法术伤害，7%减速
-     * 预期：造成约32点法术伤害，施加7%减速buff
+     * 测试等级3：130%法术伤害，7%减速
+     * 预期：造成45点法术伤害，施加7%减速buff
      */
     @Test
     public void testSpellLevel3() {
         // Given
         ActiveSkill spell = createSkill("spell", 3);
-        int monsterHpBefore = testMonster.getCurrentHp();
-        AttributeSet monsterAttrBefore = testMonster.getFinalAttributes();
 
         // When
         int damage = executeSkillAndDamage(spell, testPlayer, testMonster);
 
         // Then
-        // 预期伤害：50 * 105% - 20 = 32.5
-        int expectedDamage = (int) (50 * 105 / 100.0f) - 20;
-        assertTrue("等级3咏唱应该造成约 " + expectedDamage + " 点伤害，实际造成 " + damage,
-            Math.abs(damage - expectedDamage) <= 5);
+        assertEquals("等级3伤害：65点基础伤害减去20点魔防", 45, damage);
 
         // 验证施加了减速buff
         List<BaseBuff> buffs = testMonster.getActiveBuffList();
@@ -92,23 +91,19 @@ public class ActiveSkillSpellTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级5：115%法术伤害，15%减速
-     * 预期：造成约37点法术伤害，施加15%减速buff
+     * 测试等级5：150%法术伤害，15%减速
+     * 预期：造成55点法术伤害，施加15%减速buff
      */
     @Test
     public void testSpellLevel5() {
         // Given
         ActiveSkill spell = createSkill("spell", 5);
-        int monsterSpeedBefore = testMonster.getBaseAttributes().speed;
 
         // When
         int damage = executeSkillAndDamage(spell, testPlayer, testMonster);
 
         // Then
-        // 预期伤害：50 * 115% - 20 = 37.5
-        int expectedDamage = (int) (50 * 115 / 100.0f) - 20;
-        assertTrue("等级5咏唱应该造成约 " + expectedDamage + " 点伤害，实际造成 " + damage,
-            Math.abs(damage - expectedDamage) <= 5);
+        assertEquals("等级5伤害：75点基础伤害减去20点魔防", 55, damage);
 
         // 验证施加了减速buff
         List<BaseBuff> buffs = testMonster.getActiveBuffList();
@@ -170,10 +165,7 @@ public class ActiveSkillSpellTest extends ActiveSkillTestBase {
         int damage = executeSkillAndDamage(spell, testPlayer, testMonster);
 
         // Then
-        // 无魔防时：50 * 95% = 47.5
-        int expectedDamage = (int) (50 * 95 / 100.0f);
-        assertTrue("对0魔防目标应该造成约 " + expectedDamage + " 点伤害，实际造成 " + damage,
-            Math.abs(damage - expectedDamage) <= 2);
+        assertEquals("0魔防时承受50点魔攻的110%伤害", 55, damage);
         printBattleLogs();
     }
 

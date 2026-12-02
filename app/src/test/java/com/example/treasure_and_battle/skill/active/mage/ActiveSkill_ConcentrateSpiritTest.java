@@ -2,7 +2,6 @@ package com.example.treasure_and_battle.skill.active.mage;
 
 import com.example.treasure_and_battle.battle.log.LogType;
 import com.example.treasure_and_battle.buff.impl.attribute.AttributeBuff;
-import com.example.treasure_and_battle.model.attribute.AttributeType;
 import com.example.treasure_and_battle.skill.active.ActiveSkill;
 import com.example.treasure_and_battle.skill.active.ActiveSkillTestBase;
 
@@ -17,7 +16,7 @@ import static org.junit.Assert.*;
 public class ActiveSkill_ConcentrateSpiritTest extends ActiveSkillTestBase {
 
     /**
-     * 测试等级1：30点魔法攻击 + 2%法术暴击率
+     * 测试等级1：30点魔法攻击 + 5 个百分点法术暴击率
      */
     @Test
     public void testConcentrateSpiritLevel1() {
@@ -35,13 +34,21 @@ public class ActiveSkill_ConcentrateSpiritTest extends ActiveSkillTestBase {
         float magCritRateAfter = testPlayer.getFinalAttributes().magicalCritRate;
 
         assertEquals("魔法攻击应该提升30点", magAtkBefore + 30, magAtkAfter);
-        assertEquals("法术暴击率应该提升2%", magCritRateBefore + 2, magCritRateAfter, 0.1f);
+        assertEquals("法术暴击率应提升5个百分点", magCritRateBefore + 0.05f, magCritRateAfter, 0.0001f);
 
         // 验证有2个buff（魔法攻击和法术暴击）
         long buffCount = testPlayer.getActiveBuffList().stream()
                 .filter(buff -> buff instanceof AttributeBuff)
                 .count();
         assertEquals("应该有2个属性buff", 2, buffCount);
+        AttributeBuff critBuff = (AttributeBuff) testPlayer.getActiveBuffList().stream()
+                .filter(buff -> buff.getBuffId().equals("concentrate_spirit_magical_crit"))
+                .findFirst()
+                .orElseThrow(AssertionError::new);
+        assertEquals("法术暴击率提升5%", critBuff.getDescription());
+        assertEquals("魔法攻击提升30点", testPlayer.getActiveBuffList().stream()
+                .filter(buff -> buff.getBuffId().equals("concentrate_spirit_magical_atk"))
+                .findFirst().orElseThrow(AssertionError::new).getDescription());
 
         // 验证日志
         assertLogExists(LogType.BUFF);
@@ -51,7 +58,7 @@ public class ActiveSkill_ConcentrateSpiritTest extends ActiveSkillTestBase {
     }
 
     /**
-     * 测试等级3：60点魔法攻击 + 4%法术暴击率
+     * 测试等级3：60点魔法攻击 + 12 个百分点法术暴击率
      */
     @Test
     public void testConcentrateSpiritLevel3() {
@@ -69,13 +76,13 @@ public class ActiveSkill_ConcentrateSpiritTest extends ActiveSkillTestBase {
         float magCritRateAfter = testPlayer.getFinalAttributes().magicalCritRate;
 
         assertEquals("魔法攻击应该提升60点", magAtkBefore + 60, magAtkAfter);
-        assertEquals("法术暴击率应该提升4%", magCritRateBefore + 4, magCritRateAfter, 0.1f);
+        assertEquals("法术暴击率应提升12个百分点", magCritRateBefore + 0.12f, magCritRateAfter, 0.0001f);
 
         printBattleLogs();
     }
 
     /**
-     * 测试等级5：90点魔法攻击 + 6%法术暴击率
+     * 测试等级5：90点魔法攻击 + 18 个百分点法术暴击率
      */
     @Test
     public void testConcentrateSpiritLevel5() {
@@ -93,7 +100,7 @@ public class ActiveSkill_ConcentrateSpiritTest extends ActiveSkillTestBase {
         float magCritRateAfter = testPlayer.getFinalAttributes().magicalCritRate;
 
         assertEquals("魔法攻击应该提升90点", magAtkBefore + 90, magAtkAfter);
-        assertEquals("法术暴击率应该提升6%", magCritRateBefore + 6, magCritRateAfter, 0.1f);
+        assertEquals("法术暴击率应提升18个百分点", magCritRateBefore + 0.18f, magCritRateAfter, 0.0001f);
 
         printBattleLogs();
     }

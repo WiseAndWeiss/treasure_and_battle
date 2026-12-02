@@ -42,13 +42,13 @@ public class ActiveSkill_ConcentrateSpirit extends ActiveSkill {
         BattleContext context = battleManager.getContext();
 
         int magicalAtkBonus = getEffectParams().x;
-        int magicalCritRateBonus = getEffectParams().y;
+        int magicalCritRateBonusPercent = getEffectParams().y;
 
         // 1. 添加魔法攻击提升buff
         AttributeBuff magicalAtkBuff = new AttributeBuff(
                 "concentrate_spirit_magical_atk",
                 "凝神定气-魔法攻击",
-                "魔法攻击提升%d点",
+                "魔法攻击提升%.0f点",
                 BuffType.BUFF,
                 true,  // 可驱散
                 1,     // 持续1回合
@@ -63,13 +63,13 @@ public class ActiveSkill_ConcentrateSpirit extends ActiveSkill {
         AttributeBuff magicalCritRateBuff = new AttributeBuff(
                 "concentrate_spirit_magical_crit",
                 "凝神定气-法术暴击",
-                "法术暴击率提升%d%%",
+                "法术暴击率提升" + magicalCritRateBonusPercent + "%%",
                 BuffType.BUFF,
                 true,  // 可驱散
                 1,     // 持续1回合
                 1,     // 最大层数
                 false, // 不刷新
-                magicalCritRateBonus,
+                magicalCritRateBonusPercent / 100.0f,
                 AttributeType.MAGICAL_CRIT_RATE,
                 com.example.treasure_and_battle.model.common.ValueType.FLAT
         );
@@ -81,6 +81,6 @@ public class ActiveSkill_ConcentrateSpirit extends ActiveSkill {
         // 4. 记录日志
         context.addLog(LogType.BUFF,
                 "【凝神定气】[%s] 凝神聚气，魔法攻击提升%d点，法术暴击率提升%d%%，持续1回合！",
-                caster.getName(), magicalAtkBonus, magicalCritRateBonus);
+                caster.getName(), magicalAtkBonus, magicalCritRateBonusPercent);
     }
 }

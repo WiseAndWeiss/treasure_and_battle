@@ -144,29 +144,17 @@ public class ActiveSkill_RegulateBreathTest extends ActiveSkillTestBase {
      */
     @Test
     public void testRegulateBreathCost() {
-        // Given
         ActiveSkill regulateBreath = createSkill("regulate_breath", 1);
+        testPlayer.setCurrentMp(30);
+        testPlayer.setCurrentHp(70);
         int apBefore = testPlayer.getCurrentActionPoints();
-        int mpBefore = testPlayer.getCurrentMp();
-        int hpBefore = testPlayer.getCurrentHp();
 
-        // When
         battleManager.executeSkill(testPlayer, regulateBreath,
             java.util.Arrays.asList(testPlayer), battleContext);
 
-        // Then - 验证AP消耗
-        assertEquals("应该消耗3行动点", apBefore - 3, testPlayer.getCurrentActionPoints());
-
-        // 计算净变化：最终 - 初始 = 净恢复量
-        int mpNetChange = testPlayer.getCurrentMp() - mpBefore;
-        int hpNetChange = testPlayer.getCurrentHp() - hpBefore;
-
-        // 技能恢复20MP和20HP，但可能没有MP消耗
-        assertTrue("MP应该恢复或保持不变", mpNetChange >= 0);
-        assertTrue("HP应该恢复或保持不变", hpNetChange >= 0);
-
-        System.out.println("MP净变化：" + mpNetChange);
-        System.out.println("HP净变化：" + hpNetChange);
+        assertEquals("应该消耗2行动点", apBefore - 2, testPlayer.getCurrentActionPoints());
+        assertEquals("恢复20MP，无MP消耗", 50, testPlayer.getCurrentMp());
+        assertEquals("恢复20HP，无HP消耗", 90, testPlayer.getCurrentHp());
     }
 
     /**

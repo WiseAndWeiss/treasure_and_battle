@@ -2,7 +2,7 @@ package com.example.treasure_and_battle.skill.active.ranger;
 
 import com.example.treasure_and_battle.battle.log.LogType;
 import com.example.treasure_and_battle.buff.impl.attribute.AttributeBuff;
-import com.example.treasure_and_battle.model.attribute.AttributeType;
+import com.example.treasure_and_battle.manager.battle.BuffManager;
 import com.example.treasure_and_battle.skill.active.ActiveSkill;
 import com.example.treasure_and_battle.skill.active.ActiveSkillTestBase;
 
@@ -16,89 +16,31 @@ import static org.junit.Assert.*;
  */
 public class ActiveSkill_FullConcentrationTest extends ActiveSkillTestBase {
 
-    /**
-     * 测试等级1：暴击率提升2%、暴击伤害提升4%
-     */
     @Test
     public void testFullConcentrationLevel1() {
-        // Given
-        ActiveSkill fullConcentration = createSkill("full_concentration", 1);
-
-        float critRateBefore = testPlayer.getFinalAttributes().physicalCritRate;
-        float critDmgBefore = testPlayer.getFinalAttributes().physicalCritDmg;
-
-        // When - 施放技能
-        battleManager.executeSkill(testPlayer, fullConcentration, java.util.Arrays.asList(), battleContext);
-
-        // Then
-        float critRateAfter = testPlayer.getFinalAttributes().physicalCritRate;
-        float critDmgAfter = testPlayer.getFinalAttributes().physicalCritDmg;
-
-        assertTrue("暴击率应该提升", critRateAfter > critRateBefore);
-        assertTrue("暴击伤害应该提升", critDmgAfter > critDmgBefore);
-
-        // 验证提升幅度
-        float critRateIncrease = critRateAfter - critRateBefore;
-        float critDmgIncrease = critDmgAfter - critDmgBefore;
-
-        assertTrue("暴击率提升应该接近2%", Math.abs(critRateIncrease - 0.02f) < 0.01f);
-        assertTrue("暴击伤害提升应该接近4%", Math.abs(critDmgIncrease - 0.04f) < 0.01f);
-
-        // 验证日志
+        assertConcentrationBonuses(1, 0.04f, 0.05f);
         assertLogContains(LogType.BUFF, "【全神贯注】");
-
-        printBattleLogs();
     }
 
-    /**
-     * 测试等级3：暴击率提升4%、暴击伤害提升10%
-     */
     @Test
     public void testFullConcentrationLevel3() {
-        // Given
-        ActiveSkill fullConcentration = createSkill("full_concentration", 3);
-
-        float critRateBefore = testPlayer.getFinalAttributes().physicalCritRate;
-
-        // When - 施放技能
-        battleManager.executeSkill(testPlayer, fullConcentration, java.util.Arrays.asList(), battleContext);
-
-        // Then
-        float critRateAfter = testPlayer.getFinalAttributes().physicalCritRate;
-
-        // 验证暴击率提升
-        float critRateIncrease = critRateAfter - critRateBefore;
-        assertTrue("暴击率提升应该接近4%", Math.abs(critRateIncrease - 0.04f) < 0.01f);
-
-        printBattleLogs();
+        assertConcentrationBonuses(3, 0.12f, 0.15f);
     }
 
-    /**
-     * 测试等级5：暴击率提升8%、暴击伤害提升14%
-     */
     @Test
     public void testFullConcentrationLevel5() {
-        // Given
-        ActiveSkill fullConcentration = createSkill("full_concentration", 5);
+        assertConcentrationBonuses(5, 0.20f, 0.25f);
+    }
 
+    private void assertConcentrationBonuses(int level, float rateBonus, float damageBonus) {
         float critRateBefore = testPlayer.getFinalAttributes().physicalCritRate;
-        float critDmgBefore = testPlayer.getFinalAttributes().physicalCritDmg;
+        float critDamageBefore = testPlayer.getFinalAttributes().physicalCritDmg;
+        ActiveSkill skill = createSkill("full_concentration", level);
 
-        // When - 施放技能
-        battleManager.executeSkill(testPlayer, fullConcentration, java.util.Arrays.asList(), battleContext);
+        battleManager.executeSkill(testPlayer, skill, java.util.Collections.emptyList(), battleContext);
 
-        // Then
-        float critRateAfter = testPlayer.getFinalAttributes().physicalCritRate;
-        float critDmgAfter = testPlayer.getFinalAttributes().physicalCritDmg;
-
-        // 验证提升幅度
-        float critRateIncrease = critRateAfter - critRateBefore;
-        float critDmgIncrease = critDmgAfter - critDmgBefore;
-
-        assertTrue("暴击率提升应该接近8%", Math.abs(critRateIncrease - 0.08f) < 0.01f);
-        assertTrue("暴击伤害提升应该接近14%", Math.abs(critDmgIncrease - 0.14f) < 0.01f);
-
-        printBattleLogs();
+        assertEquals(critRateBefore + rateBonus, testPlayer.getFinalAttributes().physicalCritRate, 0.0001f);
+        assertEquals(critDamageBefore + damageBonus, testPlayer.getFinalAttributes().physicalCritDmg, 0.0001f);
     }
 
     /**
@@ -120,7 +62,7 @@ public class ActiveSkill_FullConcentrationTest extends ActiveSkillTestBase {
                 .orElse(null);
 
         assertNotNull("应该有暴击率提升buff", critRateBuff);
-        assertEquals("暴击率buff应该持续1回合", 1, critRateBuff.getRemainingDuration());
+        assertFalse("暴击率增益不能驱散", critRateBuff.isDispellable());
 
         // 验证暴击伤害提升buff存在
         AttributeBuff critDamageBuff = (AttributeBuff) testPlayer.getActiveBuffList().stream()
@@ -130,37 +72,24 @@ public class ActiveSkill_FullConcentrationTest extends ActiveSkillTestBase {
                 .orElse(null);
 
         assertNotNull("应该有暴击伤害提升buff", critDamageBuff);
-        assertEquals("暴击伤害buff应该持续1回合", 1, critDamageBuff.getRemainingDuration());
+        assertFalse("暴击伤害增益不能驱散", critDamageBuff.isDispellable());
 
         printBattleLogs();
     }
 
-    /**
-     * 测试buff持续时间
-     */
     @Test
-    public void testFullConcentrationBuffDuration() {
-        // Given
-        ActiveSkill fullConcentration = createSkill("full_concentration", 1);
+    public void testFullConcentrationPersistsAcrossRounds() {
+        float critRateBefore = testPlayer.getFinalAttributes().physicalCritRate;
+        float critDamageBefore = testPlayer.getFinalAttributes().physicalCritDmg;
+        ActiveSkill skill = createSkill("full_concentration", 1);
+        battleManager.executeSkill(testPlayer, skill, java.util.Collections.emptyList(), battleContext);
 
-        // When - 施放技能
-        battleManager.executeSkill(testPlayer, fullConcentration, java.util.Arrays.asList(), battleContext);
+        BuffManager buffs = BuffManager.getInstance(context);
+        buffs.tickBuffs(testPlayer);
+        buffs.tickBuffs(testPlayer);
 
-        // Then - 验证buff持续时间
-        AttributeBuff critRateBuff = (AttributeBuff) testPlayer.getActiveBuffList().stream()
-                .filter(buff -> buff instanceof AttributeBuff)
-                .filter(buff -> buff.getBuffId().equals("full_concentration_crit_rate"))
-                .findFirst()
-                .orElse(null);
-
-        assertNotNull("应该有暴击率提升buff", critRateBuff);
-        assertEquals("buff应该持续1回合", 1, critRateBuff.getRemainingDuration());
-
-        // 模拟回合结束
-        critRateBuff.tick();
-        assertEquals("回合结束后buff应该被移除", 0, critRateBuff.getRemainingDuration());
-
-        printBattleLogs();
+        assertEquals(critRateBefore + 0.04f, testPlayer.getFinalAttributes().physicalCritRate, 0.0001f);
+        assertEquals(critDamageBefore + 0.05f, testPlayer.getFinalAttributes().physicalCritDmg, 0.0001f);
     }
 
     /**

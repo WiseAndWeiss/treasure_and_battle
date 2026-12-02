@@ -2,7 +2,7 @@ package com.example.treasure_and_battle.skill.active.ranger;
 
 import com.example.treasure_and_battle.battle.log.LogType;
 import com.example.treasure_and_battle.buff.impl.attribute.AttributeBuff;
-import com.example.treasure_and_battle.model.attribute.AttributeType;
+import com.example.treasure_and_battle.manager.battle.BuffManager;
 import com.example.treasure_and_battle.skill.active.ActiveSkill;
 import com.example.treasure_and_battle.skill.active.ActiveSkillTestBase;
 
@@ -138,7 +138,7 @@ public class ActiveSkill_SeeThroughTest extends ActiveSkillTestBase {
                 .orElse(null);
 
         assertNotNull("应该有物防降低buff", physicalDefBuff);
-        assertEquals("物防buff应该持续1回合", 1, physicalDefBuff.getRemainingDuration());
+        assertTrue("物防降低可驱散", physicalDefBuff.isDispellable());
 
         // 验证法防降低buff存在
         AttributeBuff magicalDefBuff = (AttributeBuff) testMonster.getActiveBuffList().stream()
@@ -148,37 +148,32 @@ public class ActiveSkill_SeeThroughTest extends ActiveSkillTestBase {
                 .orElse(null);
 
         assertNotNull("应该有法防降低buff", magicalDefBuff);
-        assertEquals("法防buff应该持续1回合", 1, magicalDefBuff.getRemainingDuration());
+        assertTrue("法防降低可驱散", magicalDefBuff.isDispellable());
 
         printBattleLogs();
     }
 
-    /**
-     * 测试buff持续时间
-     */
     @Test
-    public void testSeeThroughBuffDuration() {
-        // Given
-        ActiveSkill seeThrough = createSkill("see_through", 1);
+    public void testSeeThroughPersistsAcrossRoundsUntilDispelled() {
+        int initialPhysicalDef = testMonster.getFinalAttributes().physicalDef;
+        int initialMagicalDef = testMonster.getFinalAttributes().magicalDef;
+        ActiveSkill skill = createSkill("see_through", 1);
+        battleManager.executeSkill(testPlayer, skill, java.util.Collections.singletonList(testMonster), battleContext);
 
-        // When - 施放技能
-        battleManager.executeSkill(testPlayer, seeThrough, java.util.Arrays.asList(testMonster), battleContext);
+        int reducedPhysicalDef = testMonster.getFinalAttributes().physicalDef;
+        int reducedMagicalDef = testMonster.getFinalAttributes().magicalDef;
+        assertTrue(reducedPhysicalDef < initialPhysicalDef);
+        assertTrue(reducedMagicalDef < initialMagicalDef);
 
-        // Then - 验证buff持续时间
-        AttributeBuff physicalDefBuff = (AttributeBuff) testMonster.getActiveBuffList().stream()
-                .filter(buff -> buff instanceof AttributeBuff)
-                .filter(buff -> buff.getBuffId().equals("see_through_physical_def_reduction"))
-                .findFirst()
-                .orElse(null);
+        BuffManager buffs = BuffManager.getInstance(context);
+        buffs.tickBuffs(testMonster);
+        buffs.tickBuffs(testMonster);
+        assertEquals(reducedPhysicalDef, testMonster.getFinalAttributes().physicalDef);
+        assertEquals(reducedMagicalDef, testMonster.getFinalAttributes().magicalDef);
 
-        assertNotNull("应该有物防降低buff", physicalDefBuff);
-        assertEquals("buff应该持续1回合", 1, physicalDefBuff.getRemainingDuration());
-
-        // 模拟回合结束，buff应该消失
-        physicalDefBuff.tick();
-        assertEquals("buff持续回合后应该被移除", 0, physicalDefBuff.getRemainingDuration());
-
-        printBattleLogs();
+        buffs.dispelBuffs(testMonster, false, true);
+        assertEquals(initialPhysicalDef, testMonster.getFinalAttributes().physicalDef);
+        assertEquals(initialMagicalDef, testMonster.getFinalAttributes().magicalDef);
     }
 
     /**
